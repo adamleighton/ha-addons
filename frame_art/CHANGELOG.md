@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.6
+- Art on the left follows your pick: every 90 seconds the add-on looks at what the TV shows, and art that isn't one of its own pictures becomes the new left side, with a fresh picture sent right away.
+- The add-on's page lists your Favorites to pick from.
+
+## 0.1.5
+- The front door photo comes from the camera's live video when it has no still picture (Ring's live view): before each drawing the add-on opens the video, keeps one frame and closes it. If that fails, the picture is drawn without it.
+
 ## 0.1.4
 - The "art" and "keep_art" commands no longer wait for ever when the TV doesn't answer a request.
 

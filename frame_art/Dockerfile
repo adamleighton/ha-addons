@@ -5,6 +5,12 @@ FROM ${BUILD_FROM}
 RUN apk add --no-cache nodejs python3 py3-pip \
  && pip3 install --no-cache-dir --break-system-packages samsungtvws==3.0.7
 
+# The front door's live video (WebRTC) for cameras with no still picture. If these can't be
+# installed, the add-on still works and just draws without the doorbell photo.
+RUN CRC32C_PURE_PYTHON=1 pip3 install --no-cache-dir --break-system-packages --prefer-binary \
+      aiortc==1.18.0 aiohttp pillow \
+ || echo "front door live video not available on this system"
+
 WORKDIR /app
 COPY app/ /app/
 

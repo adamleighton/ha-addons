@@ -35,6 +35,8 @@ TOKEN = DATA / "tv-token.txt"
 OPTIONS = DATA / "options.json"
 LEFT_ART = DATA / "left-art.img"
 DOORBELL = DATA / "doorbell.jpg"
+THUMBS = DATA / "thumbs"
+WATCH_SECONDS = 90
 PORT = int(os.environ.get("FRAME_PORT", "8099"))
 # Home Assistant's ingress gateway and the Supervisor reach the page from here.
 ALLOWED_PEERS = {"172.30.32.2", "127.0.0.1"}
@@ -110,6 +112,50 @@ def draw() -> dict:
     else:
         save_state(draw_error={"at": int(time.time() * 1000), "message": result.get("error")})
         log.warning("drawing failed: %s", result.get("error"))
+    return result
+
+
+# ----------------------------------------------------------------- the front door
+
+def pick_camera() -> str | None:
+    """The camera named in the options, or the first whose id has "door" or "bell". "off" means none."""
+    want = options()["camera"].lower()
+    if want in ("off", "none"):
+        return None
+    token = os.environ.get("SUPERVISOR_TOKEN", "")
+    if not token:
+        return None
+    try:
+        req = urllib.request.Request("http://supervisor/core/api/states", headers={"Authorization": f"Bearer {token}"})
+        with urllib.request.urlopen(req, timeout=15) as res:
+            ids = [str(x.get("entity_id", "")) for x in json.loads(res.read().decode())]
+    except Exception:  # noqa: BLE001
+        return None
+    cams = [i for i in ids if i.startswith("camera.")]
+    if want:
+        return want if want in cams else None
+    return next((c for c in cams if "door" in c or "bell" in c), None)
+
+
+def grab_doorbell() -> dict:
+    """One frame from the front door camera's live video, saved for the next drawing."""
+    cam = pick_camera()
+    if not cam:
+        return {"ok": False, "error": "no front door camera"}
+    try:
+        out = subprocess.run(
+            ["python3", str(APP / "doorbell.py"), cam, str(DOORBELL)],
+            capture_output=True, text=True, timeout=90, check=False,
+        )
+        last = (out.stdout.strip().splitlines() or ['{"ok": false, "error": "no answer"}'])[-1]
+        result = json.loads(last)
+        if not result.get("ok") and out.stderr:
+            result["stderr"] = out.stderr.strip()[-400:]
+    except (subprocess.TimeoutExpired, ValueError) as err:
+        result = {"ok": False, "error": f"{type(err).__name__}: {err}"[:300]}
+    result["camera"] = cam
+    if not result.get("ok"):
+        log.warning("front door frame: %s", json.dumps(result)[:600])
     return result
 
 
@@ -195,6 +241,8 @@ def send(test: bool = False, host: str = "") -> dict:
                 art.delete_list([previous])
             except Exception as err:  # noqa: BLE001
                 log.warning("couldn't delete the previous picture %s: %s", previous, err)
+        ours = [content_id] + [c for c in before.get("ours", []) if c != content_id]
+        save_state(ours=ours[:50])
         save_state(sent_id=content_id, sent_host=tv["host"], sent_at=int(time.time() * 1000), sent_test=test, send_error=None, art_mode=mode)
         log.info("sent %s to %s (art mode %s)", content_id, tv["host"], mode)
         return {"ok": True, "content_id": content_id, "art_mode": mode}
@@ -324,6 +372,62 @@ def keep_art(content_id: str, host: str = "") -> dict:
             pass
 
 
+def favourites(host: str = "") -> dict:
+    """His Favorites on the TV, with a small picture of each (cached), for the picker on the page."""
+    h = _host(host)
+    if not h:
+        return {"ok": False, "error": "No Frame TV found"}
+    items = _guarded(h, lambda a: a.available("MY-C0004"), 60)
+    if not isinstance(items, list):
+        return {"ok": False, "error": str(items)}
+    ids = [str(i.get("content_id")) for i in items if isinstance(i, dict) and i.get("content_id")][:40]
+    THUMBS.mkdir(parents=True, exist_ok=True)
+    missing = [c for c in ids if _safe_id(c) and not (THUMBS / f"{c}.img").exists()]
+    if missing:
+        got = _guarded(h, lambda a: a.get_thumbnail_list(missing), 90)
+        if isinstance(got, dict):
+            for name, data in got.items():
+                cid = next((c for c in missing if c in str(name)), None)
+                if cid and data and len(data) > 100:
+                    (THUMBS / f"{cid}.img").write_bytes(bytes(data))
+    kept = load_state().get("kept_art")
+    return {"ok": True, "items": [{"content_id": c, "thumb": (THUMBS / f"{c}.img").exists(), "kept": c == kept} for c in ids if _safe_id(c)]}
+
+
+def _safe_id(cid: str) -> bool:
+    return 0 < len(cid) <= 64 and all(c.isalnum() or c in "-_" for c in cid)
+
+
+def watch_pick() -> dict | None:
+    """If the TV shows art that isn't one of our pictures, that's his new pick: keep it and redraw."""
+    tv = the_tv()
+    if not tv or not options()["send_to_tv"]:
+        return None
+    cur = _guarded(tv["host"], lambda a: a.get_current(), 20)
+    if not isinstance(cur, dict):
+        return None
+    cid = str(cur.get("content_id") or "")
+    s = load_state()
+    if not _safe_id(cid) or cid == s.get("kept_art") or cid == s.get("sent_id") or cid in s.get("ours", []):
+        return None
+    with lock:
+        kept = keep_art(cid, tv["host"])
+        if kept.get("ok"):
+            log.info("new art picked on the TV: %s", cid)
+            if draw().get("ok"):
+                send()
+    return kept
+
+
+def watcher() -> None:
+    while True:
+        time.sleep(WATCH_SECONDS)
+        try:
+            watch_pick()
+        except Exception as err:  # noqa: BLE001
+            log.warning("watching the TV's art: %s", err)
+
+
 def drop_art() -> dict:
     LEFT_ART.unlink(missing_ok=True)
     save_state(kept_art=None)
@@ -336,6 +440,7 @@ def loop() -> None:
     while True:
         o = options()
         with lock:
+            grab_doorbell()
             result = draw()
             if result.get("ok") and o["send_to_tv"]:
                 send()
@@ -392,6 +497,20 @@ class Page(BaseHTTPRequestHandler):
             self._json(status())
         elif path.endswith("/api/frames"):
             self._json({"frames": find_frames()})
+        elif path.endswith("/api/favourites"):
+            self._json(favourites())
+        elif "/thumb/" in path:
+            cid = path.rsplit("/", 1)[-1]
+            f = THUMBS / f"{cid}.img"
+            if not _safe_id(cid) or not f.exists():
+                self.send_error(404)
+                return
+            data = f.read_bytes()
+            self.send_response(200)
+            self.send_header("Content-Type", "image/png" if data[:4] == b"\x89PNG" else "image/jpeg")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
         else:
             data = (APP / "index.html").read_bytes()
             self.send_response(200)
@@ -413,6 +532,15 @@ class Page(BaseHTTPRequestHandler):
                 self._json(send(test=True) if r.get("ok") else r)
             elif path.endswith("/api/remove"):
                 self._json(remove())
+            elif path.endswith("/api/keep"):
+                cid = self.path.split("content_id=", 1)[-1].split("&")[0] if "content_id=" in self.path else ""
+                if not _safe_id(cid):
+                    self._json({"ok": False, "error": "content_id needed"}, 400)
+                else:
+                    r = keep_art(cid)
+                    if r.get("ok") and draw().get("ok") and options()["send_to_tv"]:
+                        send()
+                    self._json(r)
             else:
                 self._json({"error": "not_found"}, 404)
 
@@ -452,6 +580,9 @@ def command(line: str) -> dict:
         return keep_art(cid, host)
     if cmd == "drop_art":
         return drop_art()
+    if cmd == "doorbell":
+        with lock:
+            return grab_doorbell()
     with lock:
         if cmd == "draw":
             return draw()
@@ -478,6 +609,7 @@ def main() -> None:
     DATA.mkdir(parents=True, exist_ok=True)
     threading.Thread(target=loop, daemon=True).start()
     threading.Thread(target=read_stdin, daemon=True).start()
+    threading.Thread(target=watcher, daemon=True).start()
     log.info("Frame art page on port %s", PORT)
     ThreadingHTTPServer(("0.0.0.0", PORT), Page).serve_forever()
 

@@ -39,6 +39,9 @@
     <button id="remove">Remove the picture from the TV</button>
   </div>
   <p class="note" id="msg" role="status" hidden></p>
+  <h2 style="font-weight:500;font-size:18px;margin:28px 0 8px">Art on the left</h2>
+  <p class="sub">Pick one of your Favorites, or just choose art on the TV: the next picture uses it.</p>
+  <div id="favs" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px;margin-bottom:24px"></div>
   <div class="card"><ul id="facts" aria-label="What the add-on found"></ul></div>
 </main>
 <script>
@@ -82,6 +85,23 @@
   $("test").onclick = () => act($("test"), "api/test", (r) => r.art_mode === "on" ? "Sent. It's showing in Art Mode now." : "Sent. It's what Art Mode shows next time it's on.");
   $("remove").onclick = () => act($("remove"), "api/remove", (r) => r.removed ? "Removed from the TV." : "There was nothing to remove.");
   $("art").onerror = () => { $("art").alt = "No picture yet"; };
+  async function favs() {
+    const box = $("favs");
+    box.textContent = "Loading your Favorites…";
+    const r = await (await fetch("api/favourites", { cache: "no-store" })).json();
+    box.replaceChildren();
+    if (!r.ok) { box.textContent = r.error || "Couldn't read the TV's Favorites."; return; }
+    if (!r.items.length) { box.textContent = "No Favorites on the TV yet."; return; }
+    for (const it of r.items) {
+      const b = document.createElement("button");
+      b.style.cssText = "padding:4px;display:flex;flex-direction:column;gap:4px;align-items:stretch;" + (it.kept ? "outline:3px solid var(--accent)" : "");
+      if (it.thumb) { const im = document.createElement("img"); im.src = "thumb/" + encodeURIComponent(it.content_id); im.alt = it.content_id; im.style.cssText = "width:100%;border-radius:6px"; b.append(im); }
+      const cap = document.createElement("span"); cap.textContent = it.kept ? "On the left now" : "Use this"; cap.style.fontSize = "13px"; b.append(cap);
+      b.onclick = () => act(b, "api/keep?content_id=" + encodeURIComponent(it.content_id), () => "Done. It's on the left of the new picture.").then(favs);
+      box.append(b);
+    }
+  }
+  favs().catch((e) => { $("favs").textContent = "Couldn't read the TV's Favorites: " + e.message; });
   load().catch((e) => note("Couldn't load: " + e.message, true));
 </script>
 </body>
