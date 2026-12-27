@@ -36,6 +36,24 @@ function imageFile(path: string | undefined, maxAgeMs?: number, now = Date.now()
   }
 }
 
+/** Days until each date, in the household's time zone; past ones dropped, nearest first. */
+export function countdowns(raw: string | undefined, now: number, tz: string): { name: string; days: number }[] {
+  let list: unknown;
+  try {
+    list = JSON.parse(raw ?? "[]");
+  } catch {
+    return [];
+  }
+  const today = localDay(now, tz);
+  const dayNum = (iso: string) => Date.UTC(+iso.slice(0, 4), +iso.slice(5, 7) - 1, +iso.slice(8, 10)) / 86_400_000;
+  return (Array.isArray(list) ? list : [])
+    .map((c) => (c ?? {}) as Record<string, unknown>)
+    .filter((c) => typeof c.name === "string" && typeof c.date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(c.date))
+    .map((c) => ({ name: String(c.name).slice(0, 40), days: Math.round(dayNum(String(c.date)) - dayNum(today)) }))
+    .filter((c) => c.days >= 0)
+    .sort((a, b) => a.days - b.days);
+}
+
 /** The front door's last ring and motion, and Mail and Packages' counts, in one read. */
 export const EXTRAS_TEMPLATE = `{%- set ns = namespace(door=[]) -%}
 {%- for s in states.event | selectattr('entity_id', 'search', 'door|bell') -%}
@@ -97,6 +115,7 @@ async function readHouse(now: number): Promise<{ data: GlanceData; found: unknow
   const lockSensors = (process.env.FRAME_LOCK_SENSORS ?? "").split(",").map((x) => x.trim()).filter((x) => /^binary_sensor\.[a-z0-9_]+$/.test(x));
   const data = toGlanceData(glance, undefined, now, tz, [...games, ...extras.door], lockSensors);
   if (extras.packages) data.packages = extras.packages;
+  data.countdowns = countdowns(process.env.FRAME_COUNTDOWNS, now, tz);
   const art = imageFile(process.env.FRAME_LEFT_ART);
   if (art) data.leftArt = art;
   let camera: string | null = null;

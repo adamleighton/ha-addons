@@ -39,6 +39,10 @@
     <button id="remove">Remove the picture from the TV</button>
   </div>
   <p class="note" id="msg" role="status" hidden></p>
+  <h2 style="font-weight:500;font-size:18px;margin:28px 0 8px">Countdowns</h2>
+  <p class="sub">The nearest ones show above the house. Past dates drop off by themselves.</p>
+  <div id="cds" style="display:flex;flex-direction:column;gap:8px"></div>
+  <div class="actions"><button id="cdadd">Add a countdown</button><button id="cdsave" class="primary">Save and redraw</button></div>
   <h2 style="font-weight:500;font-size:18px;margin:28px 0 8px">Art on the left</h2>
   <p class="sub">Pick one of your Favorites, or just choose art on the TV: the next picture uses it.</p>
   <div id="favs" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px;margin-bottom:24px"></div>
@@ -101,6 +105,29 @@
       box.append(b);
     }
   }
+  function cdRow(c) {
+    const r = document.createElement("div"); r.style.cssText = "display:flex;gap:8px;align-items:center";
+    const n = document.createElement("input"); n.placeholder = "What"; n.maxLength = 40; n.value = c.name || ""; n.style.flex = "1";
+    const d = document.createElement("input"); d.type = "date"; d.value = c.date || "";
+    const x = document.createElement("button"); x.textContent = "Remove"; x.onclick = () => r.remove();
+    for (const el of [n, d]) el.style.cssText += ";font:inherit;padding:8px;border-radius:8px;border:1px solid #ccc";
+    r.append(n, d, x); $("cds").append(r);
+  }
+  async function cds() {
+    const r = await (await fetch("api/countdowns", { cache: "no-store" })).json();
+    $("cds").replaceChildren(); (r.countdowns || []).forEach(cdRow);
+  }
+  $("cdadd").onclick = () => cdRow({});
+  $("cdsave").onclick = async () => {
+    const items = [...$("cds").children].map((r) => ({ name: r.children[0].value.trim(), date: r.children[1].value }));
+    const b = $("cdsave"); b.disabled = true; note("");
+    try {
+      const r = await (await fetch("api/countdowns", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(items) })).json();
+      note(r.ok ? "Saved. The new picture has them." : (r.error || "That didn't work."), !r.ok);
+      $("art").src = "latest.png?v=" + Date.now(); await cds();
+    } catch (e) { note("That didn't work: " + e.message, true); } finally { b.disabled = false; }
+  };
+  cds().catch(() => {});
   favs().catch((e) => { $("favs").textContent = "Couldn't read the TV's Favorites: " + e.message; });
   load().catch((e) => note("Couldn't load: " + e.message, true));
 </script>

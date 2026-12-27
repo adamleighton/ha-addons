@@ -1270,17 +1270,20 @@ function label(data, p, COL2, captionX) {
     y = top + DOORBELL.h + 90;
   }
   const HOUSE_RULE = 1860;
-  const step = 88;
-  const room = Math.max(0, Math.floor((HOUSE_RULE - (y + 170)) / step) + 1);
+  const step = 84;
+  const line = countdownLine(data.countdowns ?? [], COL2.w);
+  const bottom = line ? HOUSE_RULE - 140 : HOUSE_RULE - 40;
+  const room = Math.max(0, Math.floor((bottom - (y + 160)) / step) + 1);
   const events = data.events.slice(0, Math.min(4, room));
   if (events.length) {
     out.push(caps("Today", x, y + 80, p, 38));
     events.forEach((e, i) => {
-      const ey = y + 170 + i * step;
+      const ey = y + 160 + i * step;
       out.push(`<text x="${x}" y="${ey}" font-family="${SANS}" font-weight="300" font-size="46" fill="${p.muted}">${esc(e.when)}</text>`);
       out.push(`<text x="${x + 280}" y="${ey}" font-family="${SERIF}" font-size="72" fill="${p.ink}">${esc(fit(e.title, 72, right - x - 280, 0.37))}</text>`);
     });
   }
+  if (line) out.push(`<text x="${x}" y="${HOUSE_RULE - 40}" font-family="${SERIF}" font-style="italic" font-size="56" fill="${p.ink}">${esc(line)}</text>`);
   out.push(rule(HOUSE_RULE));
   const pk = data.packages;
   const pkValue = pk ? (pk.coming ?? 0) > 0 ? `${pk.coming} coming` : (pk.delivered ?? 0) > 0 ? `${pk.delivered} delivered` : "" : "";
@@ -1299,7 +1302,7 @@ function label(data, p, COL2, captionX) {
   if (captionX >= 0) out.push(`<text x="${captionX}" y="${HEIGHT - 62}" font-family="${SERIF}" font-style="italic" font-size="52" fill="${p.muted}">Home, ${esc(clock3.toLowerCase().replace(" ", "\u2009"))}</text>`);
   return out.join("\n");
 }
-var DOORBELL = { h: 520 };
+var DOORBELL = { h: 420 };
 var DATA_URI = /^data:image\/(jpeg|png);base64,[A-Za-z0-9+/=]+$/;
 var BIG_ART = { x: 100, y: 100, w: 2420, h: HEIGHT - 200 };
 var BIG_COL = { x: BIG_ART.x + BIG_ART.w + 110, w: WIDTH - 110 - (BIG_ART.x + BIG_ART.w + 110) };
@@ -1309,6 +1312,16 @@ function leftArt(data, p) {
   const a = BIG_ART;
   return `<clipPath id="leftart"><rect x="${a.x}" y="${a.y}" width="${a.w}" height="${a.h}"/></clipPath>
   <image x="${a.x}" y="${a.y}" width="${a.w}" height="${a.h}" preserveAspectRatio="xMidYMid slice" clip-path="url(#leftart)" href="${uri}"/>`;
+}
+function countdownLine(items, width) {
+  const words = (c) => c.days <= 0 ? `${c.name} today` : c.days === 1 ? `${c.name} tomorrow` : `${c.name} in ${c.days} days`;
+  let out = "";
+  for (const c of items.slice(0, 3)) {
+    const next = out ? `${out}   \xB7   ${words(c)}` : words(c);
+    if (next.length * 56 * 0.36 > width) break;
+    out = next;
+  }
+  return out;
 }
 function renderSvg(data) {
   const light = lightOf(data.sun?.elevation);
@@ -1435,6 +1448,17 @@ function imageFile(path, maxAgeMs, now = Date.now()) {
     return null;
   }
 }
+function countdowns(raw, now, tz) {
+  let list2;
+  try {
+    list2 = JSON.parse(raw ?? "[]");
+  } catch {
+    return [];
+  }
+  const today = localDay(now, tz);
+  const dayNum = (iso) => Date.UTC(+iso.slice(0, 4), +iso.slice(5, 7) - 1, +iso.slice(8, 10)) / 864e5;
+  return (Array.isArray(list2) ? list2 : []).map((c) => c ?? {}).filter((c) => typeof c.name === "string" && typeof c.date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(c.date)).map((c) => ({ name: String(c.name).slice(0, 40), days: Math.round(dayNum(String(c.date)) - dayNum(today)) })).filter((c) => c.days >= 0).sort((a, b) => a.days - b.days);
+}
 var EXTRAS_TEMPLATE = `{%- set ns = namespace(door=[]) -%}
 {%- for s in states.event | selectattr('entity_id', 'search', 'door|bell') -%}
 {%- set ns.door = ns.door + [{'id': s.entity_id, 'state': s.state, 'type': s.attributes.get('event_type')}] -%}
@@ -1486,6 +1510,7 @@ async function readHouse(now) {
   const lockSensors = (process.env.FRAME_LOCK_SENSORS ?? "").split(",").map((x) => x.trim()).filter((x) => /^binary_sensor\.[a-z0-9_]+$/.test(x));
   const data = toGlanceData(glance, void 0, now, tz, [...games, ...extras.door], lockSensors);
   if (extras.packages) data.packages = extras.packages;
+  data.countdowns = countdowns(process.env.FRAME_COUNTDOWNS, now, tz);
   const art = imageFile(process.env.FRAME_LEFT_ART);
   if (art) data.leftArt = art;
   let camera = null;
@@ -1536,5 +1561,6 @@ main().catch((err) => {
 });
 export {
   EXTRAS_TEMPLATE,
-  cleanExtras
+  cleanExtras,
+  countdowns
 };

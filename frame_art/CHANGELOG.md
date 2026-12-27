@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.1.13
+- Countdowns ("Masters in 99 days · Japan in 153 days") just above the house, nearest first; past dates drop off. Edit them on the add-on's page.
+
 ## 0.1.12
 - The TV's preview of an Art Store piece is tiny (320 by 180), so the sharpening runs twice when needed, then fits the result to the space. The add-on also asks the TV for its preview both ways and keeps the larger.
 

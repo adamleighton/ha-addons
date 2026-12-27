@@ -60,6 +60,8 @@ export interface GlanceData {
   doorbell?: { dataUri: string; caption: string };
   /** The artwork chosen on the TV, shown on the left in place of the painting. */
   leftArt?: string;
+  /** Days until things he's looking forward to, nearest first (already counted for today). */
+  countdowns?: { name: string; days: number }[];
   /** Today's deliveries, when a package integration reports them. */
   packages?: { coming?: number; delivered?: number };
 }
@@ -428,17 +430,22 @@ function label(data: GlanceData, p: Palette, COL: { x: number; w: number }, capt
 
   // Today: games and the front door. Nothing at all leaves the space empty.
   const HOUSE_RULE = 1860;
-  const step = 88;
-  const room = Math.max(0, Math.floor((HOUSE_RULE - (y + 170)) / step) + 1);
+  const step = 84;
+  const line = countdownLine(data.countdowns ?? [], COL.w);
+  const bottom = line ? HOUSE_RULE - 140 : HOUSE_RULE - 40;
+  const room = Math.max(0, Math.floor((bottom - (y + 160)) / step) + 1);
   const events = data.events.slice(0, Math.min(4, room));
   if (events.length) {
     out.push(caps("Today", x, y + 80, p, 38));
     events.forEach((e, i) => {
-      const ey = y + 170 + i * step;
+      const ey = y + 160 + i * step;
       out.push(`<text x="${x}" y="${ey}" font-family="${SANS}" font-weight="300" font-size="46" fill="${p.muted}">${esc(e.when)}</text>`);
       out.push(`<text x="${x + 280}" y="${ey}" font-family="${SERIF}" font-size="72" fill="${p.ink}">${esc(fit(e.title, 72, right - x - 280, 0.37))}</text>`);
     });
   }
+
+  // Countdowns: one line just above the house.
+  if (line) out.push(`<text x="${x}" y="${HOUSE_RULE - 40}" font-family="${SERIF}" font-style="italic" font-size="56" fill="${p.ink}">${esc(line)}</text>`);
 
   // House, with packages as one more tile when there are any.
   out.push(rule(HOUSE_RULE));
@@ -464,7 +471,7 @@ function label(data: GlanceData, p: Palette, COL: { x: number; w: number }, capt
 }
 
 /** The front door photo, full width at the top of the right column. */
-export const DOORBELL = { h: 520 };
+export const DOORBELL = { h: 420 };
 
 const DATA_URI = /^data:image\/(jpeg|png);base64,[A-Za-z0-9+/=]+$/;
 
@@ -478,6 +485,19 @@ function leftArt(data: GlanceData, p: Palette): string {
   const a = BIG_ART;
   return `<clipPath id="leftart"><rect x="${a.x}" y="${a.y}" width="${a.w}" height="${a.h}"/></clipPath>
   <image x="${a.x}" y="${a.y}" width="${a.w}" height="${a.h}" preserveAspectRatio="xMidYMid slice" clip-path="url(#leftart)" href="${uri}"/>`;
+}
+
+/** "Masters in 99 days · Japan in 153 days": as many as fit the width, nearest first. */
+export function countdownLine(items: { name: string; days: number }[], width: number): string {
+  const words = (c: { name: string; days: number }) =>
+    c.days <= 0 ? `${c.name} today` : c.days === 1 ? `${c.name} tomorrow` : `${c.name} in ${c.days} days`;
+  let out = "";
+  for (const c of items.slice(0, 3)) {
+    const next = out ? `${out}   ·   ${words(c)}` : words(c);
+    if (next.length * 56 * 0.36 > width) break;
+    out = next;
+  }
+  return out;
 }
 
 /* ----------------------------------------------------------------- entry */

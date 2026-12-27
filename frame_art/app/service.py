@@ -36,6 +36,8 @@ OPTIONS = DATA / "options.json"
 LEFT_ART = DATA / "left-art.img"
 DOORBELL = DATA / "doorbell.jpg"
 THUMBS = DATA / "thumbs"
+COUNTDOWNS = DATA / "countdowns.json"
+SEED_COUNTDOWNS = [{"name": "Masters", "date": "2027-04-05"}, {"name": "Japan", "date": "2027-05-29"}]
 WATCH_SECONDS = 90
 PORT = int(os.environ.get("FRAME_PORT", "8099"))
 # Home Assistant's ingress gateway and the Supervisor reach the page from here.
@@ -87,6 +89,35 @@ def save_state(**changes) -> dict:
     return s
 
 
+# ----------------------------------------------------------------- countdowns
+
+def load_countdowns() -> list:
+    try:
+        return json.loads(COUNTDOWNS.read_text())
+    except (OSError, ValueError):
+        return list(SEED_COUNTDOWNS)
+
+
+def save_countdowns(items) -> dict:
+    """Keeps up to 10 {name, date} items with a name and a YYYY-MM-DD date."""
+    import re
+
+    if not isinstance(items, list):
+        return {"ok": False, "error": "a list is needed"}
+    clean = []
+    for it in items[:10]:
+        if not isinstance(it, dict):
+            continue
+        name = str(it.get("name") or "").strip()[:40]
+        date = str(it.get("date") or "").strip()
+        if name and re.fullmatch(r"\d{4}-\d{2}-\d{2}", date):
+            clean.append({"name": name, "date": date})
+    tmp = COUNTDOWNS.with_suffix(".tmp")
+    tmp.write_text(json.dumps(clean, indent=2))
+    tmp.replace(COUNTDOWNS)
+    return {"ok": True, "countdowns": clean}
+
+
 # ----------------------------------------------------------------- drawing
 
 def draw() -> dict:
@@ -99,6 +130,7 @@ def draw() -> dict:
         FRAME_LOCK_SENSORS=o["lock_sensors"],
         FRAME_LEFT_ART=str(LEFT_ART),
         FRAME_DOORBELL_FILE=str(DOORBELL),
+        FRAME_COUNTDOWNS=json.dumps(load_countdowns()),
     )
     try:
         out = subprocess.run(
@@ -606,6 +638,8 @@ class Page(BaseHTTPRequestHandler):
             self._json(status())
         elif path.endswith("/api/frames"):
             self._json({"frames": find_frames()})
+        elif path.endswith("/api/countdowns"):
+            self._json({"ok": True, "countdowns": load_countdowns()})
         elif path.endswith("/api/favourites"):
             self._json(favourites())
         elif "/thumb/" in path:
@@ -641,6 +675,16 @@ class Page(BaseHTTPRequestHandler):
                 self._json(send(test=True) if r.get("ok") else r)
             elif path.endswith("/api/remove"):
                 self._json(remove())
+            elif path.endswith("/api/countdowns"):
+                try:
+                    n = min(int(self.headers.get("Content-Length") or 0), 20_000)
+                    body = json.loads(self.rfile.read(n) or b"[]")
+                except ValueError:
+                    body = None
+                r = save_countdowns(body)
+                if r.get("ok") and draw().get("ok") and options()["send_to_tv"]:
+                    send()
+                self._json(r)
             elif path.endswith("/api/keep"):
                 cid = self.path.split("content_id=", 1)[-1].split("&")[0] if "content_id=" in self.path else ""
                 if not _safe_id(cid):
@@ -689,6 +733,10 @@ def command(line: str) -> dict:
         return keep_art(cid, host)
     if cmd == "drop_art":
         return drop_art()
+    if cmd == "countdowns":
+        if "items" in msg:
+            return save_countdowns(msg.get("items"))
+        return {"ok": True, "countdowns": load_countdowns()}
     if cmd == "doorbell":
         with lock:
             return grab_doorbell()
