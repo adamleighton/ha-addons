@@ -352,11 +352,26 @@ def keep_art(content_id: str, host: str = "") -> dict:
     timer = threading.Timer(60, lambda: _close_quietly(art))
     timer.start()
     try:
-        got = art.get_thumbnail_list([content_id])
-        data = next(iter(got.values()), None) if isinstance(got, dict) else None
-        if not data:
+        # The TV has two ways to hand out a preview; keep whichever is larger.
+        found = []
+        try:
+            got = art.get_thumbnail_list([content_id])
+            if isinstance(got, dict):
+                found += [bytes(v) for v in got.values() if v]
+        except Exception as err:  # noqa: BLE001
+            log.info("thumbnail list: %s", err)
+        try:
             got = art.get_thumbnail(content_id)
-            data = got if isinstance(got, (bytes, bytearray)) else (got[0] if isinstance(got, list) and got else None)
+            if isinstance(got, (bytes, bytearray)):
+                found.append(bytes(got))
+            elif isinstance(got, list):
+                found += [bytes(v) for v in got if v]
+            elif isinstance(got, dict):
+                found += [bytes(v) for v in got.values() if v]
+        except Exception as err:  # noqa: BLE001
+            log.info("thumbnail: %s", err)
+        data = max(found, key=_pixels, default=None)
+        log.info("art previews from the TV: %s", [_dims(f) for f in found])
         if not data or len(data) < 100:
             return {"ok": False, "error": "The TV sent no picture"}
         raw = LEFT_ART.with_name("left-art-original.img")
@@ -429,6 +444,23 @@ def watcher() -> None:
             watch_pick()
         except Exception as err:  # noqa: BLE001
             log.warning("watching the TV's art: %s", err)
+
+
+def _dims(data: bytes) -> list | None:
+    try:
+        from io import BytesIO
+
+        from PIL import Image
+
+        with Image.open(BytesIO(data)) as im:
+            return [im.width, im.height]
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _pixels(data: bytes) -> int:
+    d = _dims(data)
+    return d[0] * d[1] if d else len(data) // 10
 
 
 # The space the art fills on the picture (BIG_ART in render.ts).

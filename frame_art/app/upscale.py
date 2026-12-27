@@ -121,10 +121,18 @@ def main() -> None:
                 top = (im.height - ch) // 2
                 im = im.crop((0, top, im.width, top + ch))
         arr = np.asarray(im)
-    big = upscale(arr, load_model())
+    layers = load_model()
+    big = upscale(arr, layers)
+    passes = 1
+    # A very small preview needs a second pass to reach the size it's drawn at.
+    if box and big.shape[1] < box[0] * 0.8:
+        big = upscale(big, layers)
+        passes = 2
+    if box and big.shape[1] > box[0]:
+        big = np.asarray(Image.fromarray(big).resize(box, Image.Resampling.LANCZOS))
     Image.fromarray(big).save(dest + ".tmp.jpg", "JPEG", quality=93)
     Path(dest + ".tmp.jpg").replace(dest)
-    print(json.dumps({"ok": True, "in": size_in, "out": [big.shape[1], big.shape[0]], "seconds": round(time.time() - t0, 1)}))
+    print(json.dumps({"ok": True, "in": size_in, "out": [big.shape[1], big.shape[0]], "passes": passes, "seconds": round(time.time() - t0, 1)}))
 
 
 if __name__ == "__main__":

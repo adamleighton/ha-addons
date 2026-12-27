@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.1.12
+- The TV's preview of an Art Store piece is tiny (320 by 180), so the sharpening runs twice when needed, then fits the result to the space. The add-on also asks the TV for its preview both ways and keeps the larger.
+
 ## 0.1.11
 - The art on the left is sharpened with Real-ESRGAN (realesr-general-x4v3, BSD 3-Clause, by Xintao Wang), run with numpy on the box itself: once per artwork, in the background, a few minutes. Until it's done the smooth enlargement is used.
 
