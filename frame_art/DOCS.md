@@ -27,6 +27,8 @@ goes to the cloud.
 - **sports** (on): today's games.
 - **camera** (empty): the camera to show. Empty picks the first camera whose
   name has "door" or "bell"; `off` shows none.
+- **lock_sensors** (empty): door sensors that count as locks, separated by
+  commas, e.g. `binary_sensor.door_sensor_door`. On means unlocked.
 - **tv_host** (empty): the TV's address. Empty means the add-on finds the Frame
   on your network by itself.
 

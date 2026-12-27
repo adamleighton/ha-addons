@@ -67,6 +67,7 @@ def options() -> dict:
         "send_to_tv": bool(o.get("send_to_tv", False)),
         "sports": bool(o.get("sports", True)),
         "camera": str(o.get("camera") or "").strip(),
+        "lock_sensors": str(o.get("lock_sensors") or "").strip(),
     }
 
 
@@ -95,6 +96,7 @@ def draw() -> dict:
         os.environ,
         FRAME_SPORTS="true" if o["sports"] else "false",
         FRAME_CAMERA=o["camera"],
+        FRAME_LOCK_SENSORS=o["lock_sensors"],
         FRAME_LEFT_ART=str(LEFT_ART),
         FRAME_DOORBELL_FILE=str(DOORBELL),
     )
@@ -357,11 +359,11 @@ def keep_art(content_id: str, host: str = "") -> dict:
             data = got if isinstance(got, (bytes, bytearray)) else (got[0] if isinstance(got, list) and got else None)
         if not data or len(data) < 100:
             return {"ok": False, "error": "The TV sent no picture"}
-        tmp = LEFT_ART.with_suffix(".tmp")
-        tmp.write_bytes(bytes(data))
-        tmp.replace(LEFT_ART)
-        save_state(kept_art=content_id)
-        return {"ok": True, "kept": content_id, "bytes": len(data), "type": "jpeg" if data[:2] == b"\xff\xd8" else "png" if data[:4] == b"\x89PNG" else "other"}
+        raw = LEFT_ART.with_name("left-art-original.img")
+        raw.write_bytes(bytes(data))
+        size = smooth_art(raw, LEFT_ART)
+        save_state(kept_art=content_id, kept_art_size=size)
+        return {"ok": True, "kept": content_id, "bytes": len(data), "size": size}
     except Exception as err:  # noqa: BLE001
         return {"ok": False, "error": f"{type(err).__name__}: {err}"[:300]}
     finally:
@@ -426,6 +428,35 @@ def watcher() -> None:
             watch_pick()
         except Exception as err:  # noqa: BLE001
             log.warning("watching the TV's art: %s", err)
+
+
+# The space the art fills on the picture (BIG_ART in render.ts).
+ART_BOX = (2420, 1960)
+
+
+def smooth_art(src: Path, dest: Path) -> list | None:
+    """The TV only hands out a small preview of its art. Enlarge it smoothly to the size it's
+    drawn at, so it looks soft rather than blocky. Without Pillow, the preview is used as is."""
+    try:
+        from PIL import Image, ImageFilter
+
+        with Image.open(src) as im:
+            im = im.convert("RGB")
+            size = [im.width, im.height]
+            scale = max(ART_BOX[0] / im.width, ART_BOX[1] / im.height)
+            if scale > 1:
+                im = im.resize((round(im.width * scale), round(im.height * scale)), Image.Resampling.LANCZOS)
+                im = im.filter(ImageFilter.UnsharpMask(radius=2, percent=60, threshold=2))
+            tmp = dest.with_suffix(".tmp")
+            im.save(tmp, "JPEG", quality=92)
+            tmp.replace(dest)
+            return size
+    except Exception as err:  # noqa: BLE001
+        log.warning("couldn't enlarge the art smoothly: %s", err)
+        tmp = dest.with_suffix(".tmp")
+        tmp.write_bytes(src.read_bytes())
+        tmp.replace(dest)
+        return None
 
 
 def drop_art() -> dict:
@@ -610,6 +641,11 @@ def main() -> None:
     threading.Thread(target=loop, daemon=True).start()
     threading.Thread(target=read_stdin, daemon=True).start()
     threading.Thread(target=watcher, daemon=True).start()
+    raw = LEFT_ART.with_name("left-art-original.img")
+    if LEFT_ART.exists() and not raw.exists():
+        # Art kept by an older version: enlarge it smoothly once.
+        raw.write_bytes(LEFT_ART.read_bytes())
+        save_state(kept_art_size=smooth_art(raw, LEFT_ART))
     log.info("Frame art page on port %s", PORT)
     ThreadingHTTPServer(("0.0.0.0", PORT), Page).serve_forever()
 

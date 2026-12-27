@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.10
+- The TV only gives out a small preview of its art: it's now enlarged smoothly (and lightly sharpened) to the size it's drawn at, so it looks soft rather than blocky.
+- "lock_sensors": door sensors that count with the locks (a sliding door's lock sensor, on = unlocked). Doors reads "Locked" only when every lock is locked and every one of these is off; otherwise it names what's unlocked, e.g. "Sliding door unlocked".
+
 ## 0.1.9
 - With your chosen art, the art takes about two thirds of the picture, full height; the label column narrows to fit.
 

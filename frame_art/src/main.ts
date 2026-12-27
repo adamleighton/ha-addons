@@ -94,7 +94,8 @@ async function readHouse(now: number): Promise<{ data: GlanceData; found: unknow
   } catch {
     /* no front door line, no packages */
   }
-  const data = toGlanceData(glance, undefined, now, tz, [...games, ...extras.door]);
+  const lockSensors = (process.env.FRAME_LOCK_SENSORS ?? "").split(",").map((x) => x.trim()).filter((x) => /^binary_sensor\.[a-z0-9_]+$/.test(x));
+  const data = toGlanceData(glance, undefined, now, tz, [...games, ...extras.door], lockSensors);
   if (extras.packages) data.packages = extras.packages;
   const art = imageFile(process.env.FRAME_LEFT_ART);
   if (art) data.leftArt = art;

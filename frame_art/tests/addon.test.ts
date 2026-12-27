@@ -118,3 +118,17 @@ describe("supervisorApi", () => {
     await expect(supervisorApi("tok", fetcher)("/api/config")).rejects.toThrow("401");
   });
 });
+
+import { doorName, houseTiles } from "../src/glance";
+
+describe("doors with a lock sensor", () => {
+  const base = { locks: [{ id: "lock.front", name: "Front Door Deadbolt", state: "locked" }], doors: [{ id: "binary_sensor.door_sensor_door", name: "Door - Sliding Lock Door", state: "on", kind: "door" }], covers: [], climate: [], lights: { on: 0, total: 0 }, alarm: [] } as never;
+  it("names the sliding door when it's unlocked", () => {
+    expect(houseTiles(base, ["binary_sensor.door_sensor_door"])[0]).toMatchObject({ label: "Doors", value: "Sliding door unlocked", alert: true });
+  });
+  it("reads Locked when the sensor is off", () => {
+    const off = { ...(base as object), doors: [{ id: "binary_sensor.door_sensor_door", name: "Door - Sliding Lock Door", state: "off", kind: "door" }] } as never;
+    expect(houseTiles(off, ["binary_sensor.door_sensor_door"])[0]).toMatchObject({ value: "Locked" });
+  });
+  it("shortens names", () => expect(doorName("Door - Sliding Lock Door")).toBe("Sliding door"));
+});

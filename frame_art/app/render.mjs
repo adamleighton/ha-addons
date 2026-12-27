@@ -920,13 +920,22 @@ function upcoming(g, nowMs, tz, extra = []) {
   }
   return out.sort((a, b) => a.sort.localeCompare(b.sort)).map(({ when, title }) => ({ when, title }));
 }
-function houseTiles(g) {
+function doorName(name) {
+  if (/slid/i.test(name)) return "Sliding door";
+  const n = name.replace(/^door\s*-\s*/i, "").replace(/\s*(sensor|lock)\b/gi, "").trim();
+  return n || "A door";
+}
+function houseTiles(g, lockSensors = []) {
   const tiles = [];
   const locks = g.locks.filter((l) => l.state !== "unavailable" && l.state !== "unknown");
-  const openDoors = g.doors.filter((d) => d.kind !== "garage_door" && d.state === "on");
-  if (locks.length) {
-    const unlocked = locks.filter((l) => l.state !== "locked");
-    tiles.push(unlocked.length === 0 ? { label: "Doors", value: "Locked" } : { label: "Doors", value: unlocked.length === 1 ? "Unlocked" : `${unlocked.length} unlocked`, alert: true });
+  const sensorLocks = g.doors.filter((d) => lockSensors.includes(d.id) && d.state !== "unavailable" && d.state !== "unknown");
+  const openDoors = g.doors.filter((d) => d.kind !== "garage_door" && d.state === "on" && !lockSensors.includes(d.id));
+  if (locks.length || sensorLocks.length) {
+    const unlocked = [
+      ...locks.filter((l) => l.state !== "locked").map(() => "Unlocked"),
+      ...sensorLocks.filter((d) => d.state === "on").map((d) => `${doorName(d.name)} unlocked`)
+    ];
+    tiles.push(unlocked.length === 0 ? { label: "Doors", value: "Locked" } : { label: "Doors", value: unlocked.length === 1 ? unlocked[0] : `${unlocked.length} unlocked`, alert: true });
   } else if (g.doors.some((d) => d.kind !== "garage_door")) {
     tiles.push(openDoors.length === 0 ? { label: "Doors", value: "Closed" } : { label: "Doors", value: openDoors.length === 1 ? "Open" : `${openDoors.length} open`, alert: true });
   }
@@ -948,7 +957,7 @@ function houseTiles(g) {
   }
   return tiles.slice(0, 4);
 }
-function toGlanceData(g, net, nowMs, tz = DEFAULT_TIME_ZONE, extra = []) {
+function toGlanceData(g, net, nowMs, tz = DEFAULT_TIME_ZONE, extra = [], lockSensors = []) {
   const w = g.weather.find((x) => x.state !== "unavailable" && x.state !== "unknown");
   const today = localDay(nowMs, tz);
   const day = g.daily.find((d) => localDay(Date.parse(d.datetime), tz) === today) ?? g.daily[0];
@@ -969,7 +978,7 @@ function toGlanceData(g, net, nowMs, tz = DEFAULT_TIME_ZONE, extra = []) {
     } : void 0,
     // The calendar is off for now: only games and the front door make the Today list.
     events: upcoming({ ...g, events: [] }, nowMs, tz, extra),
-    house: houseTiles(g),
+    house: houseTiles(g, lockSensors),
     network: net
   };
 }
@@ -1474,7 +1483,8 @@ async function readHouse(now) {
     extras = cleanExtras(await ha("/api/template", { template: EXTRAS_TEMPLATE }), now, tz);
   } catch {
   }
-  const data = toGlanceData(glance, void 0, now, tz, [...games, ...extras.door]);
+  const lockSensors = (process.env.FRAME_LOCK_SENSORS ?? "").split(",").map((x) => x.trim()).filter((x) => /^binary_sensor\.[a-z0-9_]+$/.test(x));
+  const data = toGlanceData(glance, void 0, now, tz, [...games, ...extras.door], lockSensors);
   if (extras.packages) data.packages = extras.packages;
   const art = imageFile(process.env.FRAME_LEFT_ART);
   if (art) data.leftArt = art;

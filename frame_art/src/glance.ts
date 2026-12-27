@@ -109,13 +109,25 @@ export function upcoming(g: FeedGlance, nowMs: number, tz: string, extra: TodayI
 }
 
 /** Up to four calm tiles about the house. Something open or unlocked shows as an alert. */
-export function houseTiles(g: FeedGlance): GlanceTile[] {
+/** A short name for a door sensor, e.g. "Door - Sliding Lock Door" -> "Sliding door". */
+export function doorName(name: string): string {
+  if (/slid/i.test(name)) return "Sliding door";
+  const n = name.replace(/^door\s*-\s*/i, "").replace(/\s*(sensor|lock)\b/gi, "").trim();
+  return n || "A door";
+}
+
+export function houseTiles(g: FeedGlance, lockSensors: string[] = []): GlanceTile[] {
   const tiles: GlanceTile[] = [];
   const locks = g.locks.filter((l) => l.state !== "unavailable" && l.state !== "unknown");
-  const openDoors = g.doors.filter((d) => d.kind !== "garage_door" && d.state === "on");
-  if (locks.length) {
-    const unlocked = locks.filter((l) => l.state !== "locked");
-    tiles.push(unlocked.length === 0 ? { label: "Doors", value: "Locked" } : { label: "Doors", value: unlocked.length === 1 ? "Unlocked" : `${unlocked.length} unlocked`, alert: true });
+  // Sensors that count as locks (a sliding door's lock sensor): "on" means unlocked.
+  const sensorLocks = g.doors.filter((d) => lockSensors.includes(d.id) && d.state !== "unavailable" && d.state !== "unknown");
+  const openDoors = g.doors.filter((d) => d.kind !== "garage_door" && d.state === "on" && !lockSensors.includes(d.id));
+  if (locks.length || sensorLocks.length) {
+    const unlocked = [
+      ...locks.filter((l) => l.state !== "locked").map(() => "Unlocked"),
+      ...sensorLocks.filter((d) => d.state === "on").map((d) => `${doorName(d.name)} unlocked`),
+    ];
+    tiles.push(unlocked.length === 0 ? { label: "Doors", value: "Locked" } : { label: "Doors", value: unlocked.length === 1 ? unlocked[0]! : `${unlocked.length} unlocked`, alert: true });
   } else if (g.doors.some((d) => d.kind !== "garage_door")) {
     tiles.push(openDoors.length === 0 ? { label: "Doors", value: "Closed" } : { label: "Doors", value: openDoors.length === 1 ? "Open" : `${openDoors.length} open`, alert: true });
   }
@@ -147,7 +159,7 @@ export interface NetworkToday {
 }
 
 /** Everything the picture needs, from one glance (and today's network use, if read). */
-export function toGlanceData(g: FeedGlance, net: NetworkToday | undefined, nowMs: number, tz = DEFAULT_TIME_ZONE, extra: TodayItem[] = []): GlanceData {
+export function toGlanceData(g: FeedGlance, net: NetworkToday | undefined, nowMs: number, tz = DEFAULT_TIME_ZONE, extra: TodayItem[] = [], lockSensors: string[] = []): GlanceData {
   const w = g.weather.find((x) => x.state !== "unavailable" && x.state !== "unknown");
   const today = localDay(nowMs, tz);
   const day = g.daily.find((d) => localDay(Date.parse(d.datetime), tz) === today) ?? g.daily[0];
@@ -172,7 +184,7 @@ export function toGlanceData(g: FeedGlance, net: NetworkToday | undefined, nowMs
         : undefined,
     // The calendar is off for now: only games and the front door make the Today list.
     events: upcoming({ ...g, events: [] }, nowMs, tz, extra),
-    house: houseTiles(g),
+    house: houseTiles(g, lockSensors),
     network: net,
   };
 }
