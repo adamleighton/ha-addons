@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.1.8
+- The chosen art fills the whole left side, top to bottom (its centre kept, the edges cropped).
+
 ## 0.1.7
 - The front door photo moves to the right column, under the weather; the left side is only the art. Packages, when there are any, are one of the house tiles.
 

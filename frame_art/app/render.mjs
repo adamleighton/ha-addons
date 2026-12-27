@@ -1292,13 +1292,12 @@ function label(data, p) {
 }
 var DOORBELL = { h: 520 };
 var DATA_URI = /^data:image\/(jpeg|png);base64,[A-Za-z0-9+/=]+$/;
-var LEFT_ART = { h: 1148 };
 function leftArt(data, p) {
   const uri = data.leftArt ?? "";
   if (!DATA_URI.test(uri)) return "";
-  const top = ART.y + Math.round((ART.h - LEFT_ART.h) / 2);
-  return `<rect x="${ART.x - 34}" y="${top - 34}" width="${ART.w + 68}" height="${LEFT_ART.h + 68}" fill="none" stroke="${p.rule}" stroke-width="2"/>
-  <image x="${ART.x}" y="${top}" width="${ART.w}" height="${LEFT_ART.h}" preserveAspectRatio="xMidYMid meet" href="${uri}"/>`;
+  return `<rect x="${ART.x - 34}" y="${ART.y - 34}" width="${ART.w + 68}" height="${ART.h + 68}" fill="none" stroke="${p.rule}" stroke-width="2"/>
+  <clipPath id="leftart"><rect x="${ART.x}" y="${ART.y}" width="${ART.w}" height="${ART.h}"/></clipPath>
+  <image x="${ART.x}" y="${ART.y}" width="${ART.w}" height="${ART.h}" preserveAspectRatio="xMidYMid slice" clip-path="url(#leftart)" href="${uri}"/>`;
 }
 function renderSvg(data) {
   const light = lightOf(data.sun?.elevation);

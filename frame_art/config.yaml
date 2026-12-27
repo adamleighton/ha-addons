@@ -1,5 +1,5 @@
 name: Frame art
-version: "0.1.7"
+version: "0.1.8"
 slug: frame_art
 description: A home-at-a-glance picture for The Frame TV's Art Mode, redrawn every few minutes.
 url: https://github.com/adamleighton/ha-addons/tree/main/frame_art
