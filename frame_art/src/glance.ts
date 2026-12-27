@@ -133,8 +133,6 @@ export function houseTiles(g: FeedGlance): GlanceTile[] {
   const temps = g.climate.map((c) => c.current).filter((t): t is number => t !== null);
   if (temps.length) tiles.push({ label: "Inside", value: `${Math.round(temps.reduce((a, b) => a + b, 0) / temps.length)}°` });
 
-  if (g.lights.total > 0) tiles.push({ label: "Lights", value: g.lights.on === 0 ? "All off" : `${g.lights.on} on` });
-
   const alarm = g.alarm.find((a) => a.state !== "unavailable");
   if (alarm && tiles.length < 4) {
     const armed = alarm.state.startsWith("armed");
@@ -172,7 +170,8 @@ export function toGlanceData(g: FeedGlance, net: NetworkToday | undefined, nowMs
             outlook: outlook(g, nowMs, tz),
           }
         : undefined,
-    events: upcoming(g, nowMs, tz, extra),
+    // The calendar is off for now: only games and the front door make the Today list.
+    events: upcoming({ ...g, events: [] }, nowMs, tz, extra),
     house: houseTiles(g),
     network: net,
   };

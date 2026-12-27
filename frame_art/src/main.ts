@@ -6,13 +6,12 @@
  *
  * --sample draws from made-up data, with no Home Assistant (for previews).
  */
-import { readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { initWasm, Resvg } from "@resvg/resvg-wasm";
 import { cameraSnapshot, frameGlance, pickCamera, supervisorApi } from "./frame-feed";
-import { DEFAULT_TIME_ZONE, found, toGlanceData } from "./glance";
-import { networkToday } from "./network";
+import { DEFAULT_TIME_ZONE, found, localDay, toGlanceData, type TodayItem } from "./glance";
 import { renderSvg, type GlanceData } from "./render";
 import { todaysGames } from "./sports";
 import { SAMPLE } from "./sample";
@@ -22,6 +21,59 @@ const arg = (name: string) => {
   const i = process.argv.indexOf(name);
   return i > 0 ? process.argv[i + 1] : undefined;
 };
+
+/** A JPEG or PNG on disk as a data URI, if it's there (and, with maxAgeMs, recent enough). */
+function imageFile(path: string | undefined, maxAgeMs?: number, now = Date.now()): string | null {
+  if (!path || !existsSync(path)) return null;
+  try {
+    if (maxAgeMs !== undefined && now - statSync(path).mtimeMs > maxAgeMs) return null;
+    const bytes = readFileSync(path);
+    if (bytes.length < 100 || bytes.length > 12_000_000) return null;
+    const type = bytes[0] === 0xff && bytes[1] === 0xd8 ? "image/jpeg" : bytes[0] === 0x89 && bytes[1] === 0x50 ? "image/png" : null;
+    return type ? `data:${type};base64,${bytes.toString("base64")}` : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The front door's last ring and motion, and Mail and Packages' counts, in one read. */
+export const EXTRAS_TEMPLATE = `{%- set ns = namespace(door=[]) -%}
+{%- for s in states.event | selectattr('entity_id', 'search', 'door|bell') -%}
+{%- set ns.door = ns.door + [{'id': s.entity_id, 'state': s.state, 'type': s.attributes.get('event_type')}] -%}
+{%- endfor -%}
+{{ {'door': ns.door,
+    'coming': states('sensor.mail_packages_in_transit'),
+    'delivered': states('sensor.mail_packages_delivered')} | tojson }}`;
+
+interface Extras {
+  door: TodayItem[];
+  packages?: { coming?: number; delivered?: number };
+}
+
+export function cleanExtras(raw: unknown, now: number, tz: string): Extras {
+  const o = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
+  const today = localDay(now, tz);
+  const latest: Record<"ring" | "motion", number> = { ring: 0, motion: 0 };
+  for (const e of Array.isArray(o.door) ? o.door : []) {
+    const r = (e ?? {}) as Record<string, unknown>;
+    const id = String(r.id ?? "");
+    const t = Date.parse(String(r.state ?? ""));
+    if (!Number.isFinite(t) || t > now || localDay(t, tz) !== today) continue;
+    const kind = /ding|ring|press/.test(id) || r.type === "ding" ? "ring" : /motion/.test(id) || r.type === "motion" ? "motion" : null;
+    if (kind && t > latest[kind]) latest[kind] = t;
+  }
+  const clock = (t: number) => new Intl.DateTimeFormat("en-US", { hour: "numeric", minute: "2-digit", timeZone: tz }).format(new Date(t)).replace(":00", "");
+  const door: TodayItem[] = [];
+  if (latest.ring) door.push({ when: clock(latest.ring), title: "Doorbell rang", sort: `1${new Date(latest.ring).toISOString()}` });
+  if (latest.motion) door.push({ when: clock(latest.motion), title: "Motion at the front door", sort: `1${new Date(latest.motion).toISOString()}` });
+  const n = (v: unknown) => {
+    const x = Number(v);
+    return Number.isFinite(x) && x >= 0 ? Math.round(x) : undefined;
+  };
+  const coming = n(o.coming);
+  const delivered = n(o.delivered);
+  return { door, packages: coming !== undefined || delivered !== undefined ? { coming, delivered } : undefined };
+}
 
 async function readHouse(now: number): Promise<{ data: GlanceData; found: unknown }> {
   const token = process.env.SUPERVISOR_TOKEN;
@@ -35,14 +87,17 @@ async function readHouse(now: number): Promise<{ data: GlanceData; found: unknow
     /* keep the default */
   }
   const glance = await frameGlance(ha, new Date(now));
-  let net;
-  try {
-    net = await networkToday(ha, now, tz);
-  } catch {
-    net = undefined;
-  }
   const games = process.env.FRAME_SPORTS === "false" ? [] : await todaysGames(now, tz);
-  const data = toGlanceData(glance, net, now, tz, games);
+  let extras: Extras = { door: [], packages: undefined };
+  try {
+    extras = cleanExtras(await ha("/api/template", { template: EXTRAS_TEMPLATE }), now, tz);
+  } catch {
+    /* no front door line, no packages */
+  }
+  const data = toGlanceData(glance, undefined, now, tz, [...games, ...extras.door]);
+  if (extras.packages) data.packages = extras.packages;
+  const art = imageFile(process.env.FRAME_LEFT_ART);
+  if (art) data.leftArt = art;
   let camera: string | null = null;
   try {
     const ids = (await ha("/api/template", { template: "{{ states.camera | map(attribute='entity_id') | list | tojson }}" })) as unknown;
@@ -51,14 +106,19 @@ async function readHouse(now: number): Promise<{ data: GlanceData; found: unknow
   } catch {
     camera = null;
   }
-  if (camera) {
+  const grabbed = imageFile(process.env.FRAME_DOORBELL_FILE, 30 * 60_000, now);
+  if (grabbed) {
+    const at = statSync(process.env.FRAME_DOORBELL_FILE!).mtimeMs;
+    const clock = new Intl.DateTimeFormat("en-US", { hour: "numeric", minute: "2-digit", timeZone: tz }).format(new Date(at));
+    data.doorbell = { dataUri: grabbed, caption: `Front door, ${clock.toLowerCase().replace(" ", "\u2009")}` };
+  } else if (camera) {
     const dataUri = await cameraSnapshot(token, camera, fetch, process.env.FRAME_HA_API ?? "http://supervisor/core/api");
     if (dataUri) {
       const clock = new Intl.DateTimeFormat("en-US", { hour: "numeric", minute: "2-digit", timeZone: tz }).format(new Date(now));
       data.doorbell = { dataUri, caption: `Front door, ${clock.toLowerCase().replace(" ", "\u2009")}` };
     }
   }
-  return { data, found: { ...found(glance, now), timeZone: tz, network: Boolean(net), games: games.map((g) => g.title), camera, doorbell: Boolean(data.doorbell) } };
+  return { data, found: { ...found(glance, now), timeZone: tz, games: games.map((g) => g.title), camera, doorbell: Boolean(data.doorbell), frontDoor: extras.door.map((d) => `${d.when} ${d.title}`), packages: data.packages ?? null, leftArt: Boolean(data.leftArt) } };
 }
 
 async function main() {
@@ -79,7 +139,7 @@ async function main() {
     writeFileSync(foundPath + ".tmp", JSON.stringify(f, null, 2));
     renameSync(foundPath + ".tmp", foundPath);
   }
-  console.log(JSON.stringify({ ok: true, bytes: png.length, renderMs: Date.now() - t0, doorbell: Boolean(data.doorbell) }));
+  console.log(JSON.stringify({ ok: true, bytes: png.length, renderMs: Date.now() - t0, doorbell: Boolean(data.doorbell), leftArt: Boolean(data.leftArt), today: data.events.length, packages: Boolean(data.packages) }));
 }
 
 main().catch((err) => {

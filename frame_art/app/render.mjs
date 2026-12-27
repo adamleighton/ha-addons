@@ -1,5 +1,5 @@
 // src/main.ts
-import { readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -877,13 +877,6 @@ function clock(iso, tz) {
 function localDay(ms, tz) {
   return new Intl.DateTimeFormat("en-CA", { timeZone: tz }).format(new Date(ms));
 }
-function startOfDay(ms, tz) {
-  const parts = Object.fromEntries(
-    new Intl.DateTimeFormat("en-US", { timeZone: tz, hourCycle: "h23", hour: "numeric", minute: "numeric", second: "numeric" }).formatToParts(new Date(ms)).map((p) => [p.type, p.value])
-  );
-  const since = (Number(parts.hour) * 3600 + Number(parts.minute) * 60 + Number(parts.second)) * 1e3;
-  return ms - since - ms % 1e3;
-}
 function outlook(g, nowMs, tz) {
   const current = g.weather.find((w) => w.state !== "unavailable");
   const wetNow = WET.has(current?.state ?? "");
@@ -948,7 +941,6 @@ function houseTiles(g) {
   }
   const temps = g.climate.map((c) => c.current).filter((t) => t !== null);
   if (temps.length) tiles.push({ label: "Inside", value: `${Math.round(temps.reduce((a, b) => a + b, 0) / temps.length)}\xB0` });
-  if (g.lights.total > 0) tiles.push({ label: "Lights", value: g.lights.on === 0 ? "All off" : `${g.lights.on} on` });
   const alarm = g.alarm.find((a) => a.state !== "unavailable");
   if (alarm && tiles.length < 4) {
     const armed = alarm.state.startsWith("armed");
@@ -975,7 +967,8 @@ function toGlanceData(g, net, nowMs, tz = DEFAULT_TIME_ZONE, extra = []) {
       low: day?.low ?? void 0,
       outlook: outlook(g, nowMs, tz)
     } : void 0,
-    events: upcoming(g, nowMs, tz, extra),
+    // The calendar is off for now: only games and the front door make the Today list.
+    events: upcoming({ ...g, events: [] }, nowMs, tz, extra),
     house: houseTiles(g),
     network: net
   };
@@ -998,64 +991,6 @@ function found(g, nowMs) {
     },
     problems: g.problems.slice(0, 10)
   };
-}
-function toBytes(value, unit) {
-  const u = (unit ?? "B").trim();
-  const factors = {
-    B: 1,
-    bit: 1 / 8,
-    kB: 1e3,
-    KB: 1e3,
-    MB: 1e6,
-    GB: 1e9,
-    TB: 1e12,
-    KiB: 1024,
-    MiB: 1024 ** 2,
-    GiB: 1024 ** 3,
-    TiB: 1024 ** 4
-  };
-  return value * (factors[u] ?? 1);
-}
-
-// src/network.ts
-var NETWORK_TEMPLATE = `{%- set ns = namespace(out=[]) -%}
-{%- for e in integration_entities('eero') | select('match', 'sensor[.].*_data_usage_day$') -%}
-{%- set d = device_id(e) -%}
-{%- if d and device_attr(d, 'model') == 'Network' -%}
-{%- set ns.out = ns.out + [{'id': e, 'state': states(e), 'unit': state_attr(e, 'unit_of_measurement')}] -%}
-{%- endif -%}
-{%- endfor -%}
-{{ ns.out | tojson }}`;
-function hourlyFromHistory(points, midnight, nowMs, unit) {
-  const hours = Math.max(1, Math.ceil((nowMs - midnight) / 36e5));
-  const out = new Array(hours).fill(0);
-  const pts = points.filter((p) => p.t >= midnight && p.t <= nowMs && Number.isFinite(p.v)).sort((a, b) => a.t - b.t);
-  for (let i = 1; i < pts.length; i++) {
-    const delta = pts[i].v - pts[i - 1].v;
-    if (delta <= 0) continue;
-    const h = Math.floor((pts[i].t - midnight) / 36e5);
-    if (h >= 0 && h < hours) out[h] += toBytes(delta, unit);
-  }
-  return out;
-}
-async function networkToday(ha, nowMs, tz) {
-  const raw = await ha("/api/template", { template: NETWORK_TEMPLATE });
-  const sensors = Array.isArray(raw) ? raw : [];
-  const s = sensors.find((x) => typeof x.id === "string" && x.id.startsWith("sensor."));
-  if (!s) return void 0;
-  const total = Number(s.state);
-  if (!Number.isFinite(total) || total < 0) return void 0;
-  const midnight = startOfDay(nowMs, tz);
-  let hourly = [];
-  try {
-    const path = `/api/history/period/${new Date(midnight).toISOString()}?filter_entity_id=${encodeURIComponent(s.id)}&end_time=${encodeURIComponent(new Date(nowMs).toISOString())}&minimal_response&no_attributes`;
-    const hist = await ha(path);
-    const pts = (hist?.[0] ?? []).map((p) => ({ t: Date.parse(p.last_changed ?? ""), v: Number(p.state) }));
-    hourly = hourlyFromHistory(pts, midnight, nowMs, s.unit);
-  } catch {
-    hourly = [];
-  }
-  return { todayBytes: toBytes(total, s.unit), hourly };
 }
 
 // src/render.ts
@@ -1094,16 +1029,6 @@ function mix(a, b, t) {
   const pb = parseInt(b.slice(1), 16);
   const ch = (shift) => Math.round((pa >> shift & 255) * (1 - t) + (pb >> shift & 255) * t);
   return "#" + (1 << 24 | ch(16) << 16 | ch(8) << 8 | ch(0)).toString(16).slice(1);
-}
-function formatBytes(n) {
-  if (!Number.isFinite(n) || n < 0) return "\u2014";
-  const units = ["B", "KB", "MB", "GB", "TB"];
-  let i = 0;
-  while (n >= 1e3 && i < units.length - 1) {
-    n /= 1e3;
-    i++;
-  }
-  return `${n >= 100 || i === 0 ? Math.round(n) : n.toFixed(1)} ${units[i]}`;
 }
 function moonPhase(date) {
   const synodic = 29.530588853;
@@ -1347,11 +1272,8 @@ function label(data, p) {
     if (wx.outlook) out.push(`<text x="${tx2}" y="920" font-family="${SANS}" font-weight="300" font-size="48" fill="${p.muted}">${esc(fit(wx.outlook, 48, right - tx2, 0.5))}</text>`);
   }
   out.push(rule(1e3));
-  out.push(caps("Today", x, 1088, p, 40));
   const events = data.events.slice(0, 3);
-  if (events.length === 0) {
-    out.push(`<text x="${x}" y="1210" font-family="${SERIF}" font-style="italic" font-size="80" fill="${p.muted}">A clear calendar</text>`);
-  }
+  if (events.length) out.push(caps("Today", x, 1088, p, 40));
   events.forEach((e, i) => {
     const y = 1200 + i * 104;
     out.push(`<text x="${x}" y="${y}" font-family="${SANS}" font-weight="300" font-size="50" fill="${p.muted}">${esc(e.when)}</text>`);
@@ -1374,21 +1296,38 @@ function label(data, p) {
     tx += colW;
   });
   out.push(rule(1780));
-  if (data.network) {
-    out.push(caps("Network today", x, 1866, p, 38));
-    out.push(`<text x="${x - 3}" y="1972" font-family="${SERIF}" font-size="96" fill="${p.ink}">${esc(formatBytes(data.network.todayBytes))}</text>`);
-    out.push(sparkline(data.network.hourly, x + 560, 1840, right - x - 560, 132, p, hourNow));
+  const pk = data.packages;
+  if (pk && ((pk.coming ?? 0) > 0 || (pk.delivered ?? 0) > 0)) {
+    out.push(caps("Packages today", x, 1866, p, 38));
+    const parts = [
+      (pk.coming ?? 0) > 0 ? `${pk.coming} on the way` : "",
+      (pk.delivered ?? 0) > 0 ? `${pk.delivered} delivered` : ""
+    ].filter(Boolean);
+    out.push(`<text x="${x - 3}" y="1972" font-family="${SERIF}" font-size="96" fill="${p.ink}">${esc(fit(parts.join(", "), 96, right - x, 0.4))}</text>`);
   }
+  void hourNow;
+  void sparkline;
   out.push(`<text x="${ART.x}" y="${HEIGHT - 62}" font-family="${SERIF}" font-style="italic" font-size="52" fill="${p.muted}">Home, ${esc(clock3.toLowerCase().replace(" ", "\u2009"))}</text>`);
   return out.join("\n");
 }
 var DOORBELL = { w: 720, h: 540, mat: 22, inset: 70 };
+var DATA_URI = /^data:image\/(jpeg|png);base64,[A-Za-z0-9+/=]+$/;
+var LEFT_ART = { h: 1148 };
+function leftArt(data, p) {
+  const uri = data.leftArt ?? "";
+  if (!DATA_URI.test(uri)) return "";
+  return `<rect x="${ART.x - 34}" y="${ART.y - 34}" width="${ART.w + 68}" height="${LEFT_ART.h + 68}" fill="none" stroke="${p.rule}" stroke-width="2"/>
+  <image x="${ART.x}" y="${ART.y}" width="${ART.w}" height="${LEFT_ART.h}" preserveAspectRatio="xMidYMid meet" href="${uri}"/>`;
+}
 function doorbell(data, p) {
   const d = data.doorbell;
-  if (!d || !/^data:image\/(jpeg|png);base64,[A-Za-z0-9+/=]+$/.test(d.dataUri)) return "";
-  const { w, h, mat, inset } = DOORBELL;
-  const x = ART.x + ART.w - inset - w;
-  const y = ART.y + ART.h - inset - h - 70;
+  if (!d || !DATA_URI.test(d.dataUri)) return "";
+  const withArt = DATA_URI.test(data.leftArt ?? "");
+  const { mat, inset } = DOORBELL;
+  const w = withArt ? 800 : DOORBELL.w;
+  const h = withArt ? 450 : DOORBELL.h;
+  const x = withArt ? ART.x + mat : ART.x + ART.w - inset - w;
+  const y = withArt ? ART.y + LEFT_ART.h + 34 + 110 : ART.y + ART.h - inset - h - 70;
   return `<g>
     <rect x="${x - mat + 8}" y="${y - mat + 12}" width="${w + 2 * mat}" height="${h + 2 * mat + 70}" fill="#000" opacity="0.18"/>
     <rect x="${x - mat}" y="${y - mat}" width="${w + 2 * mat}" height="${h + 2 * mat + 70}" fill="${p.paper}"/>
@@ -1405,8 +1344,8 @@ function renderSvg(data) {
   const rand = mulberry32(hash(day));
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${WIDTH}" height="${HEIGHT}" viewBox="0 0 ${WIDTH} ${HEIGHT}">
   <rect width="${WIDTH}" height="${HEIGHT}" fill="${p.paper}"/>
-  <rect x="${ART.x - 34}" y="${ART.y - 34}" width="${ART.w + 68}" height="${ART.h + 68}" fill="none" stroke="${p.rule}" stroke-width="2"/>
-  <g transform="translate(${ART.x} ${ART.y})">${painting(data, p, light, condition2, rand)}</g>
+  ${DATA_URI.test(data.leftArt ?? "") ? leftArt(data, p) : `<rect x="${ART.x - 34}" y="${ART.y - 34}" width="${ART.w + 68}" height="${ART.h + 68}" fill="none" stroke="${p.rule}" stroke-width="2"/>
+  <g transform="translate(${ART.x} ${ART.y})">${painting(data, p, light, condition2, rand)}</g>`}
   ${doorbell(data, p)}
   ${label(data, p)}
 </svg>`;
@@ -1510,6 +1449,49 @@ var arg = (name) => {
   const i = process.argv.indexOf(name);
   return i > 0 ? process.argv[i + 1] : void 0;
 };
+function imageFile(path, maxAgeMs, now = Date.now()) {
+  if (!path || !existsSync(path)) return null;
+  try {
+    if (maxAgeMs !== void 0 && now - statSync(path).mtimeMs > maxAgeMs) return null;
+    const bytes = readFileSync(path);
+    if (bytes.length < 100 || bytes.length > 12e6) return null;
+    const type = bytes[0] === 255 && bytes[1] === 216 ? "image/jpeg" : bytes[0] === 137 && bytes[1] === 80 ? "image/png" : null;
+    return type ? `data:${type};base64,${bytes.toString("base64")}` : null;
+  } catch {
+    return null;
+  }
+}
+var EXTRAS_TEMPLATE = `{%- set ns = namespace(door=[]) -%}
+{%- for s in states.event | selectattr('entity_id', 'search', 'door|bell') -%}
+{%- set ns.door = ns.door + [{'id': s.entity_id, 'state': s.state, 'type': s.attributes.get('event_type')}] -%}
+{%- endfor -%}
+{{ {'door': ns.door,
+    'coming': states('sensor.mail_packages_in_transit'),
+    'delivered': states('sensor.mail_packages_delivered')} | tojson }}`;
+function cleanExtras(raw, now, tz) {
+  const o = raw && typeof raw === "object" ? raw : {};
+  const today = localDay(now, tz);
+  const latest = { ring: 0, motion: 0 };
+  for (const e of Array.isArray(o.door) ? o.door : []) {
+    const r = e ?? {};
+    const id = String(r.id ?? "");
+    const t = Date.parse(String(r.state ?? ""));
+    if (!Number.isFinite(t) || t > now || localDay(t, tz) !== today) continue;
+    const kind = /ding|ring|press/.test(id) || r.type === "ding" ? "ring" : /motion/.test(id) || r.type === "motion" ? "motion" : null;
+    if (kind && t > latest[kind]) latest[kind] = t;
+  }
+  const clock3 = (t) => new Intl.DateTimeFormat("en-US", { hour: "numeric", minute: "2-digit", timeZone: tz }).format(new Date(t)).replace(":00", "");
+  const door = [];
+  if (latest.ring) door.push({ when: clock3(latest.ring), title: "Doorbell rang", sort: `1${new Date(latest.ring).toISOString()}` });
+  if (latest.motion) door.push({ when: clock3(latest.motion), title: "Motion at the front door", sort: `1${new Date(latest.motion).toISOString()}` });
+  const n = (v) => {
+    const x = Number(v);
+    return Number.isFinite(x) && x >= 0 ? Math.round(x) : void 0;
+  };
+  const coming = n(o.coming);
+  const delivered = n(o.delivered);
+  return { door, packages: coming !== void 0 || delivered !== void 0 ? { coming, delivered } : void 0 };
+}
 async function readHouse(now) {
   const token = process.env.SUPERVISOR_TOKEN;
   if (!token) throw new Error("No Supervisor token: is homeassistant_api on in the add-on's config?");
@@ -1521,14 +1503,16 @@ async function readHouse(now) {
   } catch {
   }
   const glance = await frameGlance(ha, new Date(now));
-  let net;
-  try {
-    net = await networkToday(ha, now, tz);
-  } catch {
-    net = void 0;
-  }
   const games = process.env.FRAME_SPORTS === "false" ? [] : await todaysGames(now, tz);
-  const data = toGlanceData(glance, net, now, tz, games);
+  let extras = { door: [], packages: void 0 };
+  try {
+    extras = cleanExtras(await ha("/api/template", { template: EXTRAS_TEMPLATE }), now, tz);
+  } catch {
+  }
+  const data = toGlanceData(glance, void 0, now, tz, [...games, ...extras.door]);
+  if (extras.packages) data.packages = extras.packages;
+  const art = imageFile(process.env.FRAME_LEFT_ART);
+  if (art) data.leftArt = art;
   let camera = null;
   try {
     const ids = await ha("/api/template", { template: "{{ states.camera | map(attribute='entity_id') | list | tojson }}" });
@@ -1537,14 +1521,19 @@ async function readHouse(now) {
   } catch {
     camera = null;
   }
-  if (camera) {
+  const grabbed = imageFile(process.env.FRAME_DOORBELL_FILE, 30 * 6e4, now);
+  if (grabbed) {
+    const at = statSync(process.env.FRAME_DOORBELL_FILE).mtimeMs;
+    const clock3 = new Intl.DateTimeFormat("en-US", { hour: "numeric", minute: "2-digit", timeZone: tz }).format(new Date(at));
+    data.doorbell = { dataUri: grabbed, caption: `Front door, ${clock3.toLowerCase().replace(" ", "\u2009")}` };
+  } else if (camera) {
     const dataUri = await cameraSnapshot(token, camera, fetch, process.env.FRAME_HA_API ?? "http://supervisor/core/api");
     if (dataUri) {
       const clock3 = new Intl.DateTimeFormat("en-US", { hour: "numeric", minute: "2-digit", timeZone: tz }).format(new Date(now));
       data.doorbell = { dataUri, caption: `Front door, ${clock3.toLowerCase().replace(" ", "\u2009")}` };
     }
   }
-  return { data, found: { ...found(glance, now), timeZone: tz, network: Boolean(net), games: games.map((g) => g.title), camera, doorbell: Boolean(data.doorbell) } };
+  return { data, found: { ...found(glance, now), timeZone: tz, games: games.map((g) => g.title), camera, doorbell: Boolean(data.doorbell), frontDoor: extras.door.map((d) => `${d.when} ${d.title}`), packages: data.packages ?? null, leftArt: Boolean(data.leftArt) } };
 }
 async function main() {
   const out = arg("--out") ?? "/data/latest.png";
@@ -1564,9 +1553,13 @@ async function main() {
     writeFileSync(foundPath + ".tmp", JSON.stringify(f, null, 2));
     renameSync(foundPath + ".tmp", foundPath);
   }
-  console.log(JSON.stringify({ ok: true, bytes: png.length, renderMs: Date.now() - t0, doorbell: Boolean(data.doorbell) }));
+  console.log(JSON.stringify({ ok: true, bytes: png.length, renderMs: Date.now() - t0, doorbell: Boolean(data.doorbell), leftArt: Boolean(data.leftArt), today: data.events.length, packages: Boolean(data.packages) }));
 }
 main().catch((err) => {
   console.log(JSON.stringify({ ok: false, error: err instanceof Error ? err.message.slice(0, 300) : "unknown error" }));
   process.exit(1);
 });
+export {
+  EXTRAS_TEMPLATE,
+  cleanExtras
+};

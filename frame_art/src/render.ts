@@ -58,6 +58,10 @@ export interface GlanceData {
   network?: { todayBytes: number; hourly: number[] };
   /** A snapshot from the front door camera, set into the painting like a small print. */
   doorbell?: { dataUri: string; caption: string };
+  /** The artwork chosen on the TV, shown on the left in place of the painting. */
+  leftArt?: string;
+  /** Today's deliveries, when a package integration reports them. */
+  packages?: { coming?: number; delivered?: number };
 }
 
 interface Palette {
@@ -412,12 +416,9 @@ function label(data: GlanceData, p: Palette): string {
   }
   out.push(rule(1000));
 
-  // Today
-  out.push(caps("Today", x, 1088, p, 40));
+  // Today: games and the front door. Nothing at all leaves the space empty.
   const events = data.events.slice(0, 3);
-  if (events.length === 0) {
-    out.push(`<text x="${x}" y="1210" font-family="${SERIF}" font-style="italic" font-size="80" fill="${p.muted}">A clear calendar</text>`);
-  }
+  if (events.length) out.push(caps("Today", x, 1088, p, 40));
   events.forEach((e, i) => {
     const y = 1200 + i * 104;
     out.push(`<text x="${x}" y="${y}" font-family="${SANS}" font-weight="300" font-size="50" fill="${p.muted}">${esc(e.when)}</text>`);
@@ -443,12 +444,18 @@ function label(data: GlanceData, p: Palette): string {
   });
   out.push(rule(1780));
 
-  // Network
-  if (data.network) {
-    out.push(caps("Network today", x, 1866, p, 38));
-    out.push(`<text x="${x - 3}" y="1972" font-family="${SERIF}" font-size="96" fill="${p.ink}">${esc(formatBytes(data.network.todayBytes))}</text>`);
-    out.push(sparkline(data.network.hourly, x + 560, 1840, right - x - 560, 132, p, hourNow));
+  // Packages: hidden until a package integration reports something.
+  const pk = data.packages;
+  if (pk && ((pk.coming ?? 0) > 0 || (pk.delivered ?? 0) > 0)) {
+    out.push(caps("Packages today", x, 1866, p, 38));
+    const parts = [
+      (pk.coming ?? 0) > 0 ? `${pk.coming} on the way` : "",
+      (pk.delivered ?? 0) > 0 ? `${pk.delivered} delivered` : "",
+    ].filter(Boolean);
+    out.push(`<text x="${x - 3}" y="1972" font-family="${SERIF}" font-size="96" fill="${p.ink}">${esc(fit(parts.join(", "), 96, right - x, 0.4))}</text>`);
   }
+  void hourNow;
+  void sparkline;
 
   // Wall-label caption under the painting.
   out.push(`<text x="${ART.x}" y="${HEIGHT - 62}" font-family="${SERIF}" font-style="italic" font-size="52" fill="${p.muted}">Home, ${esc(clock.toLowerCase().replace(" ", "\u2009"))}</text>`);
@@ -458,12 +465,27 @@ function label(data: GlanceData, p: Palette): string {
 /** The doorbell snapshot: a small matted print in the painting's lower right corner. */
 export const DOORBELL = { w: 720, h: 540, mat: 22, inset: 70 };
 
+const DATA_URI = /^data:image\/(jpeg|png);base64,[A-Za-z0-9+/=]+$/;
+
+/** The left side with the TV's chosen artwork: the art on top, the front door below it. */
+export const LEFT_ART = { h: 1148 };
+
+function leftArt(data: GlanceData, p: Palette): string {
+  const uri = data.leftArt ?? "";
+  if (!DATA_URI.test(uri)) return "";
+  return `<rect x="${ART.x - 34}" y="${ART.y - 34}" width="${ART.w + 68}" height="${LEFT_ART.h + 68}" fill="none" stroke="${p.rule}" stroke-width="2"/>
+  <image x="${ART.x}" y="${ART.y}" width="${ART.w}" height="${LEFT_ART.h}" preserveAspectRatio="xMidYMid meet" href="${uri}"/>`;
+}
+
 function doorbell(data: GlanceData, p: Palette): string {
   const d = data.doorbell;
-  if (!d || !/^data:image\/(jpeg|png);base64,[A-Za-z0-9+/=]+$/.test(d.dataUri)) return "";
-  const { w, h, mat, inset } = DOORBELL;
-  const x = ART.x + ART.w - inset - w;
-  const y = ART.y + ART.h - inset - h - 70;
+  if (!d || !DATA_URI.test(d.dataUri)) return "";
+  const withArt = DATA_URI.test(data.leftArt ?? "");
+  const { mat, inset } = DOORBELL;
+  const w = withArt ? 800 : DOORBELL.w;
+  const h = withArt ? 450 : DOORBELL.h;
+  const x = withArt ? ART.x + mat : ART.x + ART.w - inset - w;
+  const y = withArt ? ART.y + LEFT_ART.h + 34 + 110 : ART.y + ART.h - inset - h - 70;
   return `<g>
     <rect x="${x - mat + 8}" y="${y - mat + 12}" width="${w + 2 * mat}" height="${h + 2 * mat + 70}" fill="#000" opacity="0.18"/>
     <rect x="${x - mat}" y="${y - mat}" width="${w + 2 * mat}" height="${h + 2 * mat + 70}" fill="${p.paper}"/>
@@ -483,8 +505,8 @@ export function renderSvg(data: GlanceData): string {
   const rand = mulberry32(hash(day)); // the landscape keeps its shape all day
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${WIDTH}" height="${HEIGHT}" viewBox="0 0 ${WIDTH} ${HEIGHT}">
   <rect width="${WIDTH}" height="${HEIGHT}" fill="${p.paper}"/>
-  <rect x="${ART.x - 34}" y="${ART.y - 34}" width="${ART.w + 68}" height="${ART.h + 68}" fill="none" stroke="${p.rule}" stroke-width="2"/>
-  <g transform="translate(${ART.x} ${ART.y})">${painting(data, p, light, condition, rand)}</g>
+  ${DATA_URI.test(data.leftArt ?? "") ? leftArt(data, p) : `<rect x="${ART.x - 34}" y="${ART.y - 34}" width="${ART.w + 68}" height="${ART.h + 68}" fill="none" stroke="${p.rule}" stroke-width="2"/>
+  <g transform="translate(${ART.x} ${ART.y})">${painting(data, p, light, condition, rand)}</g>`}
   ${doorbell(data, p)}
   ${label(data, p)}
 </svg>`;

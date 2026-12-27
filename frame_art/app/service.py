@@ -33,6 +33,8 @@ FOUND = DATA / "found.json"
 STATE = DATA / "state.json"
 TOKEN = DATA / "tv-token.txt"
 OPTIONS = DATA / "options.json"
+LEFT_ART = DATA / "left-art.img"
+DOORBELL = DATA / "doorbell.jpg"
 PORT = int(os.environ.get("FRAME_PORT", "8099"))
 # Home Assistant's ingress gateway and the Supervisor reach the page from here.
 ALLOWED_PEERS = {"172.30.32.2", "127.0.0.1"}
@@ -87,7 +89,13 @@ def save_state(**changes) -> dict:
 def draw() -> dict:
     """Runs render.mjs once. Returns its JSON answer."""
     o = options()
-    env = dict(os.environ, FRAME_SPORTS="true" if o["sports"] else "false", FRAME_CAMERA=o["camera"])
+    env = dict(
+        os.environ,
+        FRAME_SPORTS="true" if o["sports"] else "false",
+        FRAME_CAMERA=o["camera"],
+        FRAME_LEFT_ART=str(LEFT_ART),
+        FRAME_DOORBELL_FILE=str(DOORBELL),
+    )
     try:
         out = subprocess.run(
             ["node", str(APP / "render.mjs"), "--out", str(LATEST), "--found", str(FOUND)],
@@ -182,7 +190,7 @@ def send(test: bool = False, host: str = "") -> dict:
         art.select_image(content_id, show=(mode == "on"))
         before = load_state()
         previous = before.get("sent_id") if before.get("sent_host", tv["host"]) == tv["host"] else None
-        if previous and previous != content_id:
+        if previous and previous != content_id and previous != before.get("kept_art"):
             try:
                 art.delete_list([previous])
             except Exception as err:  # noqa: BLE001
@@ -206,7 +214,7 @@ def remove() -> dict:
     """Deletes the picture this add-on sent last."""
     s = load_state()
     content_id = s.get("sent_id")
-    if not content_id:
+    if not content_id or content_id == s.get("kept_art"):
         return {"ok": True, "removed": None}
     tv = {"host": s["sent_host"]} if s.get("sent_host") else the_tv()
     if not tv:
@@ -223,6 +231,79 @@ def remove() -> dict:
             art.close()
         except Exception:  # noqa: BLE001
             pass
+
+
+# ----------------------------------------------------------------- the TV's own art
+
+def _host(host: str) -> str | None:
+    if host:
+        return host
+    tv = the_tv()
+    return tv["host"] if tv else None
+
+
+def art_info(host: str = "") -> dict:
+    """What the TV holds: the current art, the slideshow, and the pictures by category (read only)."""
+    h = _host(host)
+    if not h:
+        return {"ok": False, "error": "No Frame TV found"}
+    art = art_api(h)
+    out: dict = {"ok": True, "host": h}
+    try:
+        for key, fn in (("current", art.get_current), ("slideshow", art.get_slideshow_status), ("rotation", art.get_auto_rotation_status)):
+            try:
+                out[key] = fn()
+            except Exception as err:  # noqa: BLE001
+                out[key] = f"error: {type(err).__name__}: {err}"[:200]
+        try:
+            items = art.available()
+            out["count"] = len(items)
+            out["items"] = [
+                {k: i.get(k) for k in ("content_id", "category_id", "image_date", "width", "height", "matte_id", "content_type") if i.get(k) is not None}
+                for i in items
+            ][:80]
+        except Exception as err:  # noqa: BLE001
+            out["items"] = f"error: {type(err).__name__}: {err}"[:200]
+        return out
+    finally:
+        try:
+            art.close()
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def keep_art(content_id: str, host: str = "") -> dict:
+    """Saves the TV's picture of one artwork, for the left side of the dashboard. Changes nothing on the TV."""
+    h = _host(host)
+    if not h:
+        return {"ok": False, "error": "No Frame TV found"}
+    art = art_api(h)
+    try:
+        got = art.get_thumbnail_list([content_id])
+        data = next(iter(got.values()), None) if isinstance(got, dict) else None
+        if not data:
+            got = art.get_thumbnail(content_id)
+            data = got if isinstance(got, (bytes, bytearray)) else (got[0] if isinstance(got, list) and got else None)
+        if not data or len(data) < 100:
+            return {"ok": False, "error": "The TV sent no picture"}
+        tmp = LEFT_ART.with_suffix(".tmp")
+        tmp.write_bytes(bytes(data))
+        tmp.replace(LEFT_ART)
+        save_state(kept_art=content_id)
+        return {"ok": True, "kept": content_id, "bytes": len(data), "type": "jpeg" if data[:2] == b"\xff\xd8" else "png" if data[:4] == b"\x89PNG" else "other"}
+    except Exception as err:  # noqa: BLE001
+        return {"ok": False, "error": f"{type(err).__name__}: {err}"[:300]}
+    finally:
+        try:
+            art.close()
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def drop_art() -> dict:
+    LEFT_ART.unlink(missing_ok=True)
+    save_state(kept_art=None)
+    return {"ok": True}
 
 
 # ----------------------------------------------------------------- schedule
@@ -317,7 +398,8 @@ class Page(BaseHTTPRequestHandler):
 def command(line: str) -> dict:
     """One command from Home Assistant's hassio.app_stdin action.
 
-    Takes "frames", "draw", "test", "remove", or {"cmd": "test", "host": "192.168.1.20"}.
+    Takes "frames", "draw", "test", "remove", "art", "drop_art", {"cmd": "keep_art", "content_id": "SAM-..."},
+    or {"cmd": "test", "host": "192.168.1.20"}.
     The answer goes to the add-on's log.
     """
     try:
@@ -337,6 +419,15 @@ def command(line: str) -> dict:
             return {"ok": False, "error": "host must be an IP address"}
     if cmd == "frames":
         return {"ok": True, "frames": find_frames()}
+    if cmd == "art":
+        return art_info(host)
+    if cmd == "keep_art":
+        cid = str(msg.get("content_id") or "").strip()
+        if not cid or len(cid) > 64 or not all(c.isalnum() or c in "-_" for c in cid):
+            return {"ok": False, "error": "content_id needed"}
+        return keep_art(cid, host)
+    if cmd == "drop_art":
+        return drop_art()
     with lock:
         if cmd == "draw":
             return draw()
