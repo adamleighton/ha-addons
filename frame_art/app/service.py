@@ -70,6 +70,7 @@ def options() -> dict:
         "sports": bool(o.get("sports", True)),
         "camera": str(o.get("camera") or "").strip(),
         "lock_sensors": str(o.get("lock_sensors") or "").strip(),
+        "more_tvs": str(o.get("more_tvs") or "").strip(),
     }
 
 
@@ -87,6 +88,49 @@ def save_state(**changes) -> dict:
     tmp.write_text(json.dumps(s, indent=2))
     tmp.replace(STATE)
     return s
+
+
+# ----------------------------------------------------------------- one TV or several
+# The TV in the options (or the one found first) keeps its state and files where they always were.
+# Any other TV gets its own: state under "tvs", files in /data/tv-<address>/, its own pairing token.
+
+def primary_host() -> str:
+    return options()["tv_host"] or str((load_state().get("tv") or {}).get("host") or "")
+
+
+def is_primary(host: str) -> bool:
+    return not host or host == primary_host()
+
+
+def tv_state(host: str) -> dict:
+    s = load_state()
+    return s if is_primary(host) else dict((s.get("tvs") or {}).get(host) or {})
+
+
+def save_tv(host: str, **changes) -> None:
+    if is_primary(host):
+        save_state(**changes)
+        return
+    s = load_state()
+    tvs = dict(s.get("tvs") or {})
+    t = dict(tvs.get(host) or {})
+    t.update(changes)
+    tvs[host] = t
+    save_state(tvs=tvs)
+
+
+def art_paths(host: str) -> tuple[Path, Path, Path]:
+    """The art drawn on the left, the TV's preview of it, and the sharpened one."""
+    if is_primary(host):
+        base = DATA
+    else:
+        base = DATA / f"tv-{host}"
+        base.mkdir(parents=True, exist_ok=True)
+    return base / "left-art.img", base / "left-art-original.img", base / "left-art-upscaled.jpg"
+
+
+def token_file(host: str) -> Path:
+    return TOKEN if is_primary(host) else DATA / f"tv-token-{host}.txt"
 
 
 # ----------------------------------------------------------------- countdowns
@@ -120,15 +164,15 @@ def save_countdowns(items) -> dict:
 
 # ----------------------------------------------------------------- drawing
 
-def draw() -> dict:
-    """Runs render.mjs once. Returns its JSON answer."""
+def draw(host: str = "") -> dict:
+    """Runs render.mjs once, with the left art of that TV. Returns its JSON answer."""
     o = options()
     env = dict(
         os.environ,
         FRAME_SPORTS="true" if o["sports"] else "false",
         FRAME_CAMERA=o["camera"],
         FRAME_LOCK_SENSORS=o["lock_sensors"],
-        FRAME_LEFT_ART=str(LEFT_ART),
+        FRAME_LEFT_ART=str(art_paths(host)[0]),
         FRAME_DOORBELL_FILE=str(DOORBELL),
         FRAME_COUNTDOWNS=json.dumps(load_countdowns()),
     )
@@ -253,7 +297,7 @@ def the_tv() -> dict | None:
 def art_api(host: str):
     from samsungtvws.art import SamsungTVArt  # imported late: only needed to send
 
-    return SamsungTVArt(host, port=8002, token_file=str(TOKEN), timeout=20, name="Frame art")
+    return SamsungTVArt(host, port=8002, token_file=str(token_file(host)), timeout=20, name="Frame art")
 
 
 def send(test: bool = False, host: str = "") -> dict:
@@ -268,22 +312,22 @@ def send(test: bool = False, host: str = "") -> dict:
         mode = str(art.get_artmode() or "")
         content_id = art.upload(LATEST.read_bytes(), matte="none", portrait_matte="none", file_type="png")
         art.select_image(content_id, show=(mode == "on"))
-        before = load_state()
-        previous = before.get("sent_id") if before.get("sent_host", tv["host"]) == tv["host"] else None
+        h = tv["host"]
+        before = tv_state(h)
+        previous = before.get("sent_id") if before.get("sent_host", h) == h else None
         if previous and previous != content_id and previous != before.get("kept_art"):
             try:
                 art.delete_list([previous])
             except Exception as err:  # noqa: BLE001
                 log.warning("couldn't delete the previous picture %s: %s", previous, err)
         ours = [content_id] + [c for c in before.get("ours", []) if c != content_id]
-        save_state(ours=ours[:50])
-        save_state(sent_id=content_id, sent_host=tv["host"], sent_at=int(time.time() * 1000), sent_test=test, send_error=None, art_mode=mode)
+        save_tv(h, ours=ours[:50], sent_id=content_id, sent_host=h, sent_at=int(time.time() * 1000), sent_test=test, send_error=None, art_mode=mode)
         log.info("sent %s to %s (art mode %s)", content_id, tv["host"], mode)
         return {"ok": True, "content_id": content_id, "art_mode": mode}
     except Exception as err:  # noqa: BLE001 - the TV may be off, asleep, or not yet allowed
         message = f"{type(err).__name__}: {err}"[:300]
-        save_state(send_error={"at": int(time.time() * 1000), "message": message})
-        log.warning("send failed: %s", message)
+        save_tv(tv["host"], send_error={"at": int(time.time() * 1000), "message": message})
+        log.warning("send to %s failed: %s", tv["host"], message)
         return {"ok": False, "error": message}
     finally:
         try:
@@ -406,11 +450,11 @@ def keep_art(content_id: str, host: str = "") -> dict:
         log.info("art previews from the TV: %s", [_dims(f) for f in found])
         if not data or len(data) < 100:
             return {"ok": False, "error": "The TV sent no picture"}
-        raw = LEFT_ART.with_name("left-art-original.img")
+        left, raw, _ = art_paths(h)
         raw.write_bytes(bytes(data))
-        size = smooth_art(raw, LEFT_ART)
-        save_state(kept_art=content_id, kept_art_size=size, upscaled=None)
-        start_upscale()
+        size = smooth_art(raw, left)
+        save_tv(h, kept_art=content_id, kept_art_size=size, upscaled=None)
+        start_upscale(h)
         return {"ok": True, "kept": content_id, "bytes": len(data), "size": size}
     except Exception as err:  # noqa: BLE001
         return {"ok": False, "error": f"{type(err).__name__}: {err}"[:300]}
@@ -448,24 +492,39 @@ def _safe_id(cid: str) -> bool:
     return 0 < len(cid) <= 64 and all(c.isalnum() or c in "-_" for c in cid)
 
 
-def watch_pick() -> dict | None:
-    """If the TV shows art that isn't one of our pictures, that's his new pick: keep it and redraw."""
-    tv = the_tv()
-    if not tv or not options()["send_to_tv"]:
-        return None
-    cur = _guarded(tv["host"], lambda a: a.get_current(), 20)
+def refresh_hosts() -> list[str]:
+    """The TVs that get a new picture every refresh: the main one, then "more_tvs"."""
+    o = options()
+    hosts = []
+    first = primary_host() or ((the_tv() or {}).get("host") or "")
+    if first:
+        hosts.append(first)
+    for h in o["more_tvs"].split(","):
+        h = h.strip()
+        try:
+            ipaddress.ip_address(h)
+        except ValueError:
+            continue
+        if h not in hosts:
+            hosts.append(h)
+    return hosts
+
+
+def watch_pick(host: str) -> dict | None:
+    """If a TV shows art that isn't one of our pictures, that's his new pick there: keep it and redraw."""
+    cur = _guarded(host, lambda a: a.get_current(), 20)
     if not isinstance(cur, dict):
         return None
     cid = str(cur.get("content_id") or "")
-    s = load_state()
-    if not _safe_id(cid) or cid == s.get("kept_art") or cid == s.get("sent_id") or cid in s.get("ours", []):
+    t = tv_state(host)
+    if not _safe_id(cid) or cid == t.get("kept_art") or cid == t.get("sent_id") or cid in t.get("ours", []):
         return None
     with lock:
-        kept = keep_art(cid, tv["host"])
+        kept = keep_art(cid, host)
         if kept.get("ok"):
-            log.info("new art picked on the TV: %s", cid)
-            if draw().get("ok"):
-                send()
+            log.info("new art picked on %s: %s", host, cid)
+            if draw(host).get("ok"):
+                send(host=host)
     return kept
 
 
@@ -473,7 +532,9 @@ def watcher() -> None:
     while True:
         time.sleep(WATCH_SECONDS)
         try:
-            watch_pick()
+            if options()["send_to_tv"]:
+                for h in refresh_hosts():
+                    watch_pick(h)
         except Exception as err:  # noqa: BLE001
             log.warning("watching the TV's art: %s", err)
 
@@ -524,26 +585,26 @@ def smooth_art(src: Path, dest: Path) -> list | None:
         return None
 
 
-_upscaling = threading.Lock()
+_upscaling: dict = {}
 
 
-def start_upscale() -> None:
-    """Sharpens the kept art with Real-ESRGAN in the background (minutes, once per artwork)."""
-    threading.Thread(target=_upscale, daemon=True).start()
+def start_upscale(host: str = "") -> None:
+    """Sharpens a TV's kept art with Real-ESRGAN in the background (minutes, once per artwork)."""
+    threading.Thread(target=_upscale, args=(host or primary_host(),), daemon=True).start()
 
 
-def _upscale() -> None:
-    if not _upscaling.acquire(blocking=False):
-        return  # one at a time; the running one re-checks below
+def _upscale(host: str) -> None:
+    gate = _upscaling.setdefault(host, threading.Lock())
+    if not gate.acquire(blocking=False):
+        return  # one at a time per TV; the running one re-checks below
     try:
         while True:
-            s = load_state()
-            cid = s.get("kept_art")
-            raw = LEFT_ART.with_name("left-art-original.img")
-            if not cid or s.get("upscaled") == cid or not raw.exists():
+            t = tv_state(host)
+            cid = t.get("kept_art")
+            left, raw, out = art_paths(host)
+            if not cid or t.get("upscaled") == cid or not raw.exists():
                 return
-            out = DATA / "left-art-upscaled.jpg"
-            log.info("sharpening the art %s (Real-ESRGAN, a few minutes)", cid)
+            log.info("sharpening the art %s for %s (Real-ESRGAN, a few minutes)", cid, host)
             try:
                 r = subprocess.run(
                     ["nice", "-n", "15", "python3", str(APP / "upscale.py"), str(raw), str(out), "--box", f"{ART_BOX[0]}x{ART_BOX[1]}"],
@@ -553,20 +614,38 @@ def _upscale() -> None:
                 result = json.loads(last)
             except (subprocess.TimeoutExpired, ValueError) as err:
                 result = {"ok": False, "error": f"{type(err).__name__}: {err}"[:300]}
-            if load_state().get("kept_art") != cid:
-                continue  # he picked another while this ran: start over with the new one
+            if tv_state(host).get("kept_art") != cid:
+                continue  # a new pick while this ran: start over with it
             if not result.get("ok"):
                 log.warning("sharpening the art failed: %s", result.get("error"))
-                save_state(upscaled=cid, upscale_error=result.get("error"))
+                save_tv(host, upscaled=cid, upscale_error=result.get("error"))
                 return
-            out.replace(LEFT_ART)
-            save_state(upscaled=cid, upscale_error=None, upscale_seconds=result.get("seconds"))
-            log.info("art sharpened: %s", json.dumps(result))
-            with lock:
-                if draw().get("ok") and options()["send_to_tv"]:
-                    send()
+            out.replace(left)
+            save_tv(host, upscaled=cid, upscale_error=None, upscale_seconds=result.get("seconds"))
+            log.info("art sharpened for %s: %s", host, json.dumps(result))
+            # Replace the picture on that TV with the sharper one: the main TV when sending is on,
+            # another TV only if a picture was already sent there.
+            again = options()["send_to_tv"] if is_primary(host) else bool(tv_state(host).get("sent_id"))
+            if again:
+                with lock:
+                    if draw(host).get("ok"):
+                        send(host=host)
     finally:
-        _upscaling.release()
+        gate.release()
+
+
+def push_once(host: str) -> dict:
+    """One dashboard picture to another TV, with the art that TV shows now on the left."""
+    cur = _guarded(host, lambda a: a.get_current(), 20)
+    if isinstance(cur, dict):
+        cid = str(cur.get("content_id") or "")
+        t = tv_state(host)
+        if _safe_id(cid) and cid != t.get("kept_art") and cid != t.get("sent_id") and cid not in t.get("ours", []):
+            kept = keep_art(cid, host)
+            log.info("art on %s: %s", host, json.dumps(kept))
+    with lock:
+        r = draw(host)
+        return send(host=host) if r.get("ok") else r
 
 
 def drop_art() -> dict:
@@ -582,9 +661,13 @@ def loop() -> None:
         o = options()
         with lock:
             grab_doorbell()
-            result = draw()
-            if result.get("ok") and o["send_to_tv"]:
-                send()
+            if not o["send_to_tv"]:
+                draw()
+        if o["send_to_tv"]:
+            for h in refresh_hosts():
+                with lock:
+                    if draw(h).get("ok"):
+                        send(host=h)
         time.sleep(o["refresh_minutes"] * 60)
 
 
@@ -733,6 +816,10 @@ def command(line: str) -> dict:
         return keep_art(cid, host)
     if cmd == "drop_art":
         return drop_art()
+    if cmd == "push_once":
+        if not host or is_primary(host):
+            return {"ok": False, "error": "push_once needs another TV's address"}
+        return push_once(host)
     if cmd == "countdowns":
         if "items" in msg:
             return save_countdowns(msg.get("items"))

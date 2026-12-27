@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.14
+- More than one Frame: "more_tvs" lists other TVs' addresses. Each TV gets its own picture with the art it shows on the left (followed the same way), its own pairing and its own cleanup of the picture sent before.
+- "push_once" command: one picture to another TV.
+
 ## 0.1.13
 - Countdowns ("Masters in 99 days · Japan in 153 days") just above the house, nearest first; past dates drop off. Edit them on the add-on's page.
 

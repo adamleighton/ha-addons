@@ -29,6 +29,8 @@ goes to the cloud.
   name has "door" or "bell"; `off` shows none.
 - **lock_sensors** (empty): door sensors that count as locks, separated by
   commas, e.g. `binary_sensor.door_sensor_door`. On means unlocked.
+- **more_tvs** (empty): other Frames to send to, by address, separated by commas.
+  Each shows the art it has on, on the left. Each asks once for **Allow**.
 - **tv_host** (empty): the TV's address. Empty means the add-on finds the Frame
   on your network by itself.
 
