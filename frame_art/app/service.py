@@ -247,29 +247,50 @@ def art_info(host: str = "") -> dict:
     h = _host(host)
     if not h:
         return {"ok": False, "error": "No Frame TV found"}
-    art = art_api(h)
     out: dict = {"ok": True, "host": h}
+    # The TV never answers some requests, and the library would wait for ever: each one gets its own
+    # connection, closed after a deadline.
+    for key, name in (("current", "get_current"), ("slideshow", "get_slideshow_status")):
+        out[key] = _guarded(h, lambda a, n=name: getattr(a, n)())
+    items = _guarded(h, lambda a: a.available(), 60)
+    if isinstance(items, list):
+        out["count"] = len(items)
+        by_cat: dict = {}
+        for i in items:
+            if isinstance(i, dict):
+                c = str(i.get("category_id"))
+                by_cat[c] = by_cat.get(c, 0) + 1
+        out["by_category"] = by_cat
+        # Our own uploads (MY_F...) last, so the TV's other art shows first.
+        items = sorted((i for i in items if isinstance(i, dict)), key=lambda i: str(i.get("content_id", "")).startswith("MY_F"))
+        out["items"] = [
+            {k: i.get(k) for k in ("content_id", "category_id", "image_date", "width", "height", "matte_id", "content_type") if i.get(k) is not None}
+            for i in items if isinstance(i, dict)
+        ][:80]
+    else:
+        out["items"] = items
+    return out
+
+
+def _guarded(host: str, fn, seconds: float = 20):
+    """Runs one art request with a hard deadline (closing the connection ends a stuck wait)."""
+    art = art_api(host)
+    timer = threading.Timer(seconds, lambda: _close_quietly(art))
+    timer.start()
     try:
-        for key, fn in (("current", art.get_current), ("slideshow", art.get_slideshow_status), ("rotation", art.get_auto_rotation_status)):
-            try:
-                out[key] = fn()
-            except Exception as err:  # noqa: BLE001
-                out[key] = f"error: {type(err).__name__}: {err}"[:200]
-        try:
-            items = art.available()
-            out["count"] = len(items)
-            out["items"] = [
-                {k: i.get(k) for k in ("content_id", "category_id", "image_date", "width", "height", "matte_id", "content_type") if i.get(k) is not None}
-                for i in items
-            ][:80]
-        except Exception as err:  # noqa: BLE001
-            out["items"] = f"error: {type(err).__name__}: {err}"[:200]
-        return out
+        return fn(art)
+    except Exception as err:  # noqa: BLE001
+        return f"error: {type(err).__name__}: {err}"[:200]
     finally:
-        try:
-            art.close()
-        except Exception:  # noqa: BLE001
-            pass
+        timer.cancel()
+        _close_quietly(art)
+
+
+def _close_quietly(art) -> None:
+    try:
+        art.close()
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def keep_art(content_id: str, host: str = "") -> dict:
@@ -278,6 +299,8 @@ def keep_art(content_id: str, host: str = "") -> dict:
     if not h:
         return {"ok": False, "error": "No Frame TV found"}
     art = art_api(h)
+    timer = threading.Timer(60, lambda: _close_quietly(art))
+    timer.start()
     try:
         got = art.get_thumbnail_list([content_id])
         data = next(iter(got.values()), None) if isinstance(got, dict) else None
@@ -294,6 +317,7 @@ def keep_art(content_id: str, host: str = "") -> dict:
     except Exception as err:  # noqa: BLE001
         return {"ok": False, "error": f"{type(err).__name__}: {err}"[:300]}
     finally:
+        timer.cancel()
         try:
             art.close()
         except Exception:  # noqa: BLE001

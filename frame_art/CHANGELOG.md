@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.1.4
+- The "art" and "keep_art" commands no longer wait for ever when the TV doesn't answer a request.
+
 ## 0.1.3
 - The art you picked on the TV can sit on the left, in place of the painting, with the front door snapshot under it ("keep_art" command).
 - Today shows games and the front door's last ring and motion; the calendar is off, and the section stays empty when there's nothing.
