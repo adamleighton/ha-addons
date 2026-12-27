@@ -1,0 +1,310 @@
+"""Frame art add-on service.
+
+Every few minutes it asks render.mjs to read the house and draw a new picture.
+When "send_to_tv" is on, it then sends the picture to The Frame's Art Mode
+(over the local network, with samsungtvws) and deletes the picture it sent the
+time before, so the TV's "My Photos" never fills up.
+
+It also serves a small page in the Home Assistant sidebar (ingress) with the
+latest picture, what it found, and three buttons: draw now, send a test
+picture, remove the picture it sent.
+"""
+
+from __future__ import annotations
+
+import ipaddress
+import json
+import logging
+import os
+import socket
+import subprocess
+import threading
+import time
+import urllib.request
+from concurrent.futures import ThreadPoolExecutor
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+DATA = Path(os.environ.get("FRAME_DATA", "/data"))
+APP = Path(__file__).resolve().parent
+LATEST = DATA / "latest.png"
+FOUND = DATA / "found.json"
+STATE = DATA / "state.json"
+TOKEN = DATA / "tv-token.txt"
+OPTIONS = DATA / "options.json"
+PORT = int(os.environ.get("FRAME_PORT", "8099"))
+# Home Assistant's ingress gateway and the Supervisor reach the page from here.
+ALLOWED_PEERS = {"172.30.32.2", "127.0.0.1"}
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+log = logging.getLogger("frame_art")
+lock = threading.Lock()
+
+
+# ----------------------------------------------------------------- settings and state
+
+def options() -> dict:
+    try:
+        o = json.loads(OPTIONS.read_text())
+    except (OSError, ValueError):
+        o = {}
+    return {
+        "tv_host": str(o.get("tv_host") or "").strip(),
+        "refresh_minutes": max(5, min(120, int(o.get("refresh_minutes") or 15))),
+        "send_to_tv": bool(o.get("send_to_tv", False)),
+        "sports": bool(o.get("sports", True)),
+    }
+
+
+def load_state() -> dict:
+    try:
+        return json.loads(STATE.read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def save_state(**changes) -> dict:
+    s = load_state()
+    s.update(changes)
+    tmp = STATE.with_suffix(".tmp")
+    tmp.write_text(json.dumps(s, indent=2))
+    tmp.replace(STATE)
+    return s
+
+
+# ----------------------------------------------------------------- drawing
+
+def draw() -> dict:
+    """Runs render.mjs once. Returns its JSON answer."""
+    env = dict(os.environ, FRAME_SPORTS="true" if options()["sports"] else "false")
+    try:
+        out = subprocess.run(
+            ["node", str(APP / "render.mjs"), "--out", str(LATEST), "--found", str(FOUND)],
+            capture_output=True, text=True, timeout=180, env=env, check=False,
+        )
+        last = (out.stdout.strip().splitlines() or ['{"ok": false, "error": "no answer"}'])[-1]
+        result = json.loads(last)
+    except (subprocess.TimeoutExpired, ValueError) as err:
+        result = {"ok": False, "error": f"drawing failed: {err}"[:300]}
+    if result.get("ok"):
+        save_state(last_draw=int(time.time() * 1000), last_draw_ms=result.get("renderMs"), draw_error=None)
+    else:
+        save_state(draw_error={"at": int(time.time() * 1000), "message": result.get("error")})
+        log.warning("drawing failed: %s", result.get("error"))
+    return result
+
+
+# ----------------------------------------------------------------- finding the TV
+
+def tv_info(host: str, timeout: float = 1.5) -> dict | None:
+    """The TV's own description (model, name, Frame support), or None."""
+    try:
+        with urllib.request.urlopen(f"http://{host}:8001/api/v2/", timeout=timeout) as res:
+            data = json.loads(res.read().decode("utf-8", "replace"))
+    except Exception:  # noqa: BLE001 - anything means "not a Samsung TV here"
+        return None
+    device = data.get("device") or {}
+    return {
+        "host": host,
+        "name": str(data.get("name") or device.get("name") or "")[:80],
+        "model": str(device.get("modelName") or "")[:40],
+        "frame": str(device.get("FrameTVSupport", "")).lower() == "true",
+        "firmware": str(device.get("firmwareVersion") or "")[:40],
+        "os": str(device.get("OS") or "")[:20],
+    }
+
+
+def local_networks() -> list[ipaddress.IPv4Network]:
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.connect(("10.255.255.255", 1))
+            ip = s.getsockname()[0]
+        return [ipaddress.ip_network(f"{ip}/24", strict=False)]
+    except OSError:
+        return []
+
+
+def find_frames() -> list[dict]:
+    hosts = [str(h) for net in local_networks() for h in net.hosts()]
+    with ThreadPoolExecutor(max_workers=64) as pool:
+        found = [r for r in pool.map(lambda h: tv_info(h, 0.8), hosts) if r and r["frame"]]
+    # The living room one first, if there are several.
+    return sorted(found, key=lambda t: (0 if "living" in t["name"].lower() else 1, t["host"]))
+
+
+def the_tv() -> dict | None:
+    host = options()["tv_host"]
+    if host:
+        info = tv_info(host)
+        return info if info else {"host": host, "name": "", "model": "", "frame": True, "firmware": "", "os": ""}
+    s = load_state()
+    if s.get("tv", {}).get("host"):
+        info = tv_info(s["tv"]["host"])
+        if info and info["frame"]:
+            return info
+    frames = find_frames()
+    if frames:
+        save_state(tv=frames[0], frames_seen=frames)
+        return frames[0]
+    return None
+
+
+# ----------------------------------------------------------------- sending to the TV
+
+def art_api(host: str):
+    from samsungtvws.art import SamsungTVArt  # imported late: only needed to send
+
+    return SamsungTVArt(host, port=8002, token_file=str(TOKEN), timeout=20, name="Frame art")
+
+
+def send(test: bool = False) -> dict:
+    """Uploads the latest picture, shows it if Art Mode is on, deletes the one sent before."""
+    if not LATEST.exists():
+        return {"ok": False, "error": "No picture drawn yet"}
+    tv = the_tv()
+    if not tv:
+        return {"ok": False, "error": "No Frame TV found on the network. Is it on?"}
+    art = art_api(tv["host"])
+    try:
+        mode = str(art.get_artmode() or "")
+        content_id = art.upload(LATEST.read_bytes(), matte="none", portrait_matte="none", file_type="png")
+        art.select_image(content_id, show=(mode == "on"))
+        previous = load_state().get("sent_id")
+        if previous and previous != content_id:
+            try:
+                art.delete_list([previous])
+            except Exception as err:  # noqa: BLE001
+                log.warning("couldn't delete the previous picture %s: %s", previous, err)
+        save_state(sent_id=content_id, sent_at=int(time.time() * 1000), sent_test=test, send_error=None, art_mode=mode)
+        log.info("sent %s to %s (art mode %s)", content_id, tv["host"], mode)
+        return {"ok": True, "content_id": content_id, "art_mode": mode}
+    except Exception as err:  # noqa: BLE001 - the TV may be off, asleep, or not yet allowed
+        message = f"{type(err).__name__}: {err}"[:300]
+        save_state(send_error={"at": int(time.time() * 1000), "message": message})
+        log.warning("send failed: %s", message)
+        return {"ok": False, "error": message}
+    finally:
+        try:
+            art.close()
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def remove() -> dict:
+    """Deletes the picture this add-on sent last."""
+    content_id = load_state().get("sent_id")
+    if not content_id:
+        return {"ok": True, "removed": None}
+    tv = the_tv()
+    if not tv:
+        return {"ok": False, "error": "No Frame TV found on the network. Is it on?"}
+    art = art_api(tv["host"])
+    try:
+        art.delete_list([content_id])
+        save_state(sent_id=None, sent_test=False)
+        return {"ok": True, "removed": content_id}
+    except Exception as err:  # noqa: BLE001
+        return {"ok": False, "error": f"{type(err).__name__}: {err}"[:300]}
+    finally:
+        try:
+            art.close()
+        except Exception:  # noqa: BLE001
+            pass
+
+
+# ----------------------------------------------------------------- schedule
+
+def loop() -> None:
+    while True:
+        o = options()
+        with lock:
+            result = draw()
+            if result.get("ok") and o["send_to_tv"]:
+                send()
+        time.sleep(o["refresh_minutes"] * 60)
+
+
+# ----------------------------------------------------------------- page (ingress)
+
+def status() -> dict:
+    try:
+        found = json.loads(FOUND.read_text())
+    except (OSError, ValueError):
+        found = None
+    s = load_state()
+    s.pop("frames_seen", None)
+    return {"options": options(), "state": s, "found": found, "hasPicture": LATEST.exists()}
+
+
+class Page(BaseHTTPRequestHandler):
+    def log_message(self, *_args) -> None:  # quiet
+        pass
+
+    def _allowed(self) -> bool:
+        if self.client_address[0] in ALLOWED_PEERS:
+            return True
+        self.send_error(403)
+        return False
+
+    def _json(self, body: dict, code: int = 200) -> None:
+        data = json.dumps(body).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self) -> None:  # noqa: N802
+        if not self._allowed():
+            return
+        path = self.path.split("?")[0]
+        if path.endswith("/latest.png"):
+            if not LATEST.exists():
+                self.send_error(404)
+                return
+            data = LATEST.read_bytes()
+            self.send_response(200)
+            self.send_header("Content-Type", "image/png")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+        elif path.endswith("/api/status"):
+            self._json(status())
+        elif path.endswith("/api/frames"):
+            self._json({"frames": find_frames()})
+        else:
+            data = (APP / "index.html").read_bytes()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Security-Policy", "default-src 'self'; img-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'")
+            self.end_headers()
+            self.wfile.write(data)
+
+    def do_POST(self) -> None:  # noqa: N802
+        if not self._allowed():
+            return
+        path = self.path.split("?")[0]
+        with lock:
+            if path.endswith("/api/draw"):
+                self._json(draw())
+            elif path.endswith("/api/test"):
+                r = draw()
+                self._json(send(test=True) if r.get("ok") else r)
+            elif path.endswith("/api/remove"):
+                self._json(remove())
+            else:
+                self._json({"error": "not_found"}, 404)
+
+
+def main() -> None:
+    DATA.mkdir(parents=True, exist_ok=True)
+    threading.Thread(target=loop, daemon=True).start()
+    log.info("Frame art page on port %s", PORT)
+    ThreadingHTTPServer(("0.0.0.0", PORT), Page).serve_forever()
+
+
+if __name__ == "__main__":
+    main()
