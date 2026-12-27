@@ -20,6 +20,7 @@ import socket
 import subprocess
 import threading
 import time
+import sys
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -35,6 +36,14 @@ OPTIONS = DATA / "options.json"
 PORT = int(os.environ.get("FRAME_PORT", "8099"))
 # Home Assistant's ingress gateway and the Supervisor reach the page from here.
 ALLOWED_PEERS = {"172.30.32.2", "127.0.0.1"}
+
+# s6-overlay starts the service with a clean environment, so the Supervisor's
+# token can be missing; it is kept in a file too.
+if not os.environ.get("SUPERVISOR_TOKEN"):
+    try:
+        os.environ["SUPERVISOR_TOKEN"] = Path("/run/s6/container_environment/SUPERVISOR_TOKEN").read_text().strip()
+    except OSError:
+        pass
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("frame_art")
@@ -157,11 +166,11 @@ def art_api(host: str):
     return SamsungTVArt(host, port=8002, token_file=str(TOKEN), timeout=20, name="Frame art")
 
 
-def send(test: bool = False) -> dict:
+def send(test: bool = False, host: str = "") -> dict:
     """Uploads the latest picture, shows it if Art Mode is on, deletes the one sent before."""
     if not LATEST.exists():
         return {"ok": False, "error": "No picture drawn yet"}
-    tv = the_tv()
+    tv = (tv_info(host) or {"host": host}) if host else the_tv()
     if not tv:
         return {"ok": False, "error": "No Frame TV found on the network. Is it on?"}
     art = art_api(tv["host"])
@@ -169,13 +178,14 @@ def send(test: bool = False) -> dict:
         mode = str(art.get_artmode() or "")
         content_id = art.upload(LATEST.read_bytes(), matte="none", portrait_matte="none", file_type="png")
         art.select_image(content_id, show=(mode == "on"))
-        previous = load_state().get("sent_id")
+        before = load_state()
+        previous = before.get("sent_id") if before.get("sent_host", tv["host"]) == tv["host"] else None
         if previous and previous != content_id:
             try:
                 art.delete_list([previous])
             except Exception as err:  # noqa: BLE001
                 log.warning("couldn't delete the previous picture %s: %s", previous, err)
-        save_state(sent_id=content_id, sent_at=int(time.time() * 1000), sent_test=test, send_error=None, art_mode=mode)
+        save_state(sent_id=content_id, sent_host=tv["host"], sent_at=int(time.time() * 1000), sent_test=test, send_error=None, art_mode=mode)
         log.info("sent %s to %s (art mode %s)", content_id, tv["host"], mode)
         return {"ok": True, "content_id": content_id, "art_mode": mode}
     except Exception as err:  # noqa: BLE001 - the TV may be off, asleep, or not yet allowed
@@ -192,17 +202,18 @@ def send(test: bool = False) -> dict:
 
 def remove() -> dict:
     """Deletes the picture this add-on sent last."""
-    content_id = load_state().get("sent_id")
+    s = load_state()
+    content_id = s.get("sent_id")
     if not content_id:
         return {"ok": True, "removed": None}
-    tv = the_tv()
+    tv = {"host": s["sent_host"]} if s.get("sent_host") else the_tv()
     if not tv:
         return {"ok": False, "error": "No Frame TV found on the network. Is it on?"}
     art = art_api(tv["host"])
     try:
         art.delete_list([content_id])
-        save_state(sent_id=None, sent_test=False)
-        return {"ok": True, "removed": content_id}
+        save_state(sent_id=None, sent_host=None, sent_test=False)
+        return {"ok": True, "removed": content_id, "host": tv["host"]}
     except Exception as err:  # noqa: BLE001
         return {"ok": False, "error": f"{type(err).__name__}: {err}"[:300]}
     finally:
@@ -299,9 +310,57 @@ class Page(BaseHTTPRequestHandler):
                 self._json({"error": "not_found"}, 404)
 
 
+# ----------------------------------------------------------------- commands (stdin)
+
+def command(line: str) -> dict:
+    """One command from Home Assistant's hassio.app_stdin action.
+
+    Takes "frames", "draw", "test", "remove", or {"cmd": "test", "host": "192.168.1.20"}.
+    The answer goes to the add-on's log.
+    """
+    try:
+        msg = json.loads(line)
+    except ValueError:
+        msg = line.strip()
+    if isinstance(msg, str):
+        msg = {"cmd": msg}
+    if not isinstance(msg, dict):
+        return {"ok": False, "error": "unknown command"}
+    cmd = str(msg.get("cmd") or "").strip().lower()
+    host = str(msg.get("host") or "").strip()
+    if host:
+        try:
+            ipaddress.ip_address(host)
+        except ValueError:
+            return {"ok": False, "error": "host must be an IP address"}
+    if cmd == "frames":
+        return {"ok": True, "frames": find_frames()}
+    with lock:
+        if cmd == "draw":
+            return draw()
+        if cmd == "test":
+            r = draw()
+            return send(test=True, host=host) if r.get("ok") else r
+        if cmd == "remove":
+            return remove()
+    return {"ok": False, "error": f"unknown command {cmd!r}"}
+
+
+def read_stdin() -> None:
+    for line in sys.stdin:
+        if not line.strip():
+            continue
+        try:
+            result = command(line)
+        except Exception as err:  # noqa: BLE001
+            result = {"ok": False, "error": f"{type(err).__name__}: {err}"[:300]}
+        log.info("command %s -> %s", line.strip()[:120], json.dumps(result)[:2000])
+
+
 def main() -> None:
     DATA.mkdir(parents=True, exist_ok=True)
     threading.Thread(target=loop, daemon=True).start()
+    threading.Thread(target=read_stdin, daemon=True).start()
     log.info("Frame art page on port %s", PORT)
     ThreadingHTTPServer(("0.0.0.0", PORT), Page).serve_forever()
 

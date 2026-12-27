@@ -8,4 +8,5 @@ RUN apk add --no-cache nodejs python3 py3-pip \
 WORKDIR /app
 COPY app/ /app/
 
-CMD [ "python3", "-u", "/app/service.py" ]
+# with-contenv hands the Supervisor's token to the service.
+CMD [ "/usr/bin/with-contenv", "python3", "-u", "/app/service.py" ]
