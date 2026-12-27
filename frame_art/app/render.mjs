@@ -751,6 +751,33 @@ function cleanEvents(raw, calendars) {
   return out.sort((a, b) => a.start.localeCompare(b.start)).slice(0, 40);
 }
 var GLANCE_TIMEOUT_MS = 2e4;
+var CAMERA_TIMEOUT_MS = 15e3;
+var CAMERA_MAX_BYTES = 4e6;
+async function cameraSnapshot(token, entityId, fetcher = fetch, base = "http://supervisor/core/api") {
+  if (!/^camera\.[a-z0-9_]+$/.test(entityId)) return null;
+  try {
+    const res = await fetcher(`${base}/camera_proxy/${entityId}`, {
+      headers: { Authorization: `Bearer ${token}` },
+      signal: AbortSignal.timeout(CAMERA_TIMEOUT_MS)
+    });
+    const type = (res.headers.get("content-type") ?? "").split(";")[0].trim().toLowerCase();
+    if (!res.ok || type !== "image/jpeg" && type !== "image/png") {
+      await res.body?.cancel();
+      return null;
+    }
+    const bytes = new Uint8Array(await res.arrayBuffer());
+    if (bytes.length < 100 || bytes.length > CAMERA_MAX_BYTES) return null;
+    return `data:${type};base64,${Buffer.from(bytes).toString("base64")}`;
+  } catch {
+    return null;
+  }
+}
+function pickCamera(option, cameras) {
+  const o = option.trim().toLowerCase();
+  if (o === "off" || o === "none") return null;
+  if (o) return cameras.includes(o) ? o : null;
+  return cameras.find((c) => /door|bell/.test(c)) ?? null;
+}
 function supervisorApi(token, fetcher = fetch, base = "http://supervisor/core/api") {
   return async (path, body) => {
     const res = await fetcher(`${base}${path.replace(/^\/api/, "")}`, {
@@ -1355,6 +1382,21 @@ function label(data, p) {
   out.push(`<text x="${ART.x}" y="${HEIGHT - 62}" font-family="${SERIF}" font-style="italic" font-size="52" fill="${p.muted}">Home, ${esc(clock3.toLowerCase().replace(" ", "\u2009"))}</text>`);
   return out.join("\n");
 }
+var DOORBELL = { w: 720, h: 540, mat: 22, inset: 70 };
+function doorbell(data, p) {
+  const d = data.doorbell;
+  if (!d || !/^data:image\/(jpeg|png);base64,[A-Za-z0-9+/=]+$/.test(d.dataUri)) return "";
+  const { w, h, mat, inset } = DOORBELL;
+  const x = ART.x + ART.w - inset - w;
+  const y = ART.y + ART.h - inset - h - 70;
+  return `<g>
+    <rect x="${x - mat + 8}" y="${y - mat + 12}" width="${w + 2 * mat}" height="${h + 2 * mat + 70}" fill="#000" opacity="0.18"/>
+    <rect x="${x - mat}" y="${y - mat}" width="${w + 2 * mat}" height="${h + 2 * mat + 70}" fill="${p.paper}"/>
+    <clipPath id="bell"><rect x="${x}" y="${y}" width="${w}" height="${h}"/></clipPath>
+    <image x="${x}" y="${y}" width="${w}" height="${h}" preserveAspectRatio="xMidYMid slice" clip-path="url(#bell)" href="${d.dataUri}"/>
+    <text x="${x}" y="${y + h + 62}" font-family="${SERIF}" font-style="italic" font-size="44" fill="${p.muted}">${esc(fit(d.caption, 44, w, 0.37))}</text>
+  </g>`;
+}
 function renderSvg(data) {
   const light = lightOf(data.sun?.elevation);
   const condition2 = data.weather?.condition ?? "partlycloudy";
@@ -1365,6 +1407,7 @@ function renderSvg(data) {
   <rect width="${WIDTH}" height="${HEIGHT}" fill="${p.paper}"/>
   <rect x="${ART.x - 34}" y="${ART.y - 34}" width="${ART.w + 68}" height="${ART.h + 68}" fill="none" stroke="${p.rule}" stroke-width="2"/>
   <g transform="translate(${ART.x} ${ART.y})">${painting(data, p, light, condition2, rand)}</g>
+  ${doorbell(data, p)}
   ${label(data, p)}
 </svg>`;
 }
@@ -1485,7 +1528,23 @@ async function readHouse(now) {
     net = void 0;
   }
   const games = process.env.FRAME_SPORTS === "false" ? [] : await todaysGames(now, tz);
-  return { data: toGlanceData(glance, net, now, tz, games), found: { ...found(glance, now), timeZone: tz, network: Boolean(net), games: games.map((g) => g.title) } };
+  const data = toGlanceData(glance, net, now, tz, games);
+  let camera = null;
+  try {
+    const ids = await ha("/api/template", { template: "{{ states.camera | map(attribute='entity_id') | list | tojson }}" });
+    const list2 = Array.isArray(ids) ? ids.filter((x) => typeof x === "string") : typeof ids === "string" ? JSON.parse(ids) : [];
+    camera = pickCamera(process.env.FRAME_CAMERA ?? "", list2);
+  } catch {
+    camera = null;
+  }
+  if (camera) {
+    const dataUri = await cameraSnapshot(token, camera, fetch, process.env.FRAME_HA_API ?? "http://supervisor/core/api");
+    if (dataUri) {
+      const clock3 = new Intl.DateTimeFormat("en-US", { hour: "numeric", minute: "2-digit", timeZone: tz }).format(new Date(now));
+      data.doorbell = { dataUri, caption: `Front door, ${clock3.toLowerCase().replace(" ", "\u2009")}` };
+    }
+  }
+  return { data, found: { ...found(glance, now), timeZone: tz, network: Boolean(net), games: games.map((g) => g.title), camera, doorbell: Boolean(data.doorbell) } };
 }
 async function main() {
   const out = arg("--out") ?? "/data/latest.png";
@@ -1505,7 +1564,7 @@ async function main() {
     writeFileSync(foundPath + ".tmp", JSON.stringify(f, null, 2));
     renameSync(foundPath + ".tmp", foundPath);
   }
-  console.log(JSON.stringify({ ok: true, bytes: png.length, renderMs: Date.now() - t0 }));
+  console.log(JSON.stringify({ ok: true, bytes: png.length, renderMs: Date.now() - t0, doorbell: Boolean(data.doorbell) }));
 }
 main().catch((err) => {
   console.log(JSON.stringify({ ok: false, error: err instanceof Error ? err.message.slice(0, 300) : "unknown error" }));

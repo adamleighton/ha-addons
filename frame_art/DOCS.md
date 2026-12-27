@@ -16,6 +16,8 @@ goes to the cloud.
 - Up to four house tiles: doors (locks or door sensors), garage, inside
   temperature, lights on. Anything open or unlocked shows in a warm accent.
 - Today's whole-house network use from the eero integration, if you have it.
+- A snapshot from the front door camera (Ring or any `camera.*`), as a small print
+  in the painting's lower right corner.
 
 ## Options
 - **send_to_tv** (off): when on, each new picture is sent to the TV and the one
@@ -23,6 +25,8 @@ goes to the cloud.
   new picture shows right away; otherwise it becomes the picture Art Mode opens on.
 - **refresh_minutes** (15): how often to draw.
 - **sports** (on): today's games.
+- **camera** (empty): the camera to show. Empty picks the first camera whose
+  name has "door" or "bell"; `off` shows none.
 - **tv_host** (empty): the TV's address. Empty means the add-on finds the Frame
   on your network by itself.
 

@@ -285,6 +285,37 @@ export function cleanEvents(raw: unknown, calendars: string[]): CalendarEvent[] 
 /* ------------------------------------------------------------------ calls */
 
 export const GLANCE_TIMEOUT_MS = 20_000;
+export const CAMERA_TIMEOUT_MS = 15_000;
+export const CAMERA_MAX_BYTES = 4_000_000;
+
+/** A camera's current picture through the Supervisor's proxy, as a data URI. Null when there isn't one. */
+export async function cameraSnapshot(token: string, entityId: string, fetcher: typeof fetch = fetch, base = "http://supervisor/core/api"): Promise<string | null> {
+  if (!/^camera\.[a-z0-9_]+$/.test(entityId)) return null;
+  try {
+    const res = await fetcher(`${base}/camera_proxy/${entityId}`, {
+      headers: { Authorization: `Bearer ${token}` },
+      signal: AbortSignal.timeout(CAMERA_TIMEOUT_MS),
+    });
+    const type = (res.headers.get("content-type") ?? "").split(";")[0]!.trim().toLowerCase();
+    if (!res.ok || (type !== "image/jpeg" && type !== "image/png")) {
+      await res.body?.cancel();
+      return null;
+    }
+    const bytes = new Uint8Array(await res.arrayBuffer());
+    if (bytes.length < 100 || bytes.length > CAMERA_MAX_BYTES) return null;
+    return `data:${type};base64,${Buffer.from(bytes).toString("base64")}`;
+  } catch {
+    return null;
+  }
+}
+
+/** The camera to show: the one named in the options, or the first that looks like a doorbell. "off" shows none. */
+export function pickCamera(option: string, cameras: string[]): string | null {
+  const o = option.trim().toLowerCase();
+  if (o === "off" || o === "none") return null;
+  if (o) return cameras.includes(o) ? o : null;
+  return cameras.find((c) => /door|bell/.test(c)) ?? null;
+}
 
 /** Home Assistant through the Supervisor's proxy, with the add-on's own token. */
 export function supervisorApi(token: string, fetcher: typeof fetch = fetch, base = "http://supervisor/core/api"): HaJson {

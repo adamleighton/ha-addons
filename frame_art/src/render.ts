@@ -56,6 +56,8 @@ export interface GlanceData {
   events: GlanceEvent[];
   house: GlanceTile[];
   network?: { todayBytes: number; hourly: number[] };
+  /** A snapshot from the front door camera, set into the painting like a small print. */
+  doorbell?: { dataUri: string; caption: string };
 }
 
 interface Palette {
@@ -453,6 +455,24 @@ function label(data: GlanceData, p: Palette): string {
   return out.join("\n");
 }
 
+/** The doorbell snapshot: a small matted print in the painting's lower right corner. */
+export const DOORBELL = { w: 720, h: 540, mat: 22, inset: 70 };
+
+function doorbell(data: GlanceData, p: Palette): string {
+  const d = data.doorbell;
+  if (!d || !/^data:image\/(jpeg|png);base64,[A-Za-z0-9+/=]+$/.test(d.dataUri)) return "";
+  const { w, h, mat, inset } = DOORBELL;
+  const x = ART.x + ART.w - inset - w;
+  const y = ART.y + ART.h - inset - h - 70;
+  return `<g>
+    <rect x="${x - mat + 8}" y="${y - mat + 12}" width="${w + 2 * mat}" height="${h + 2 * mat + 70}" fill="#000" opacity="0.18"/>
+    <rect x="${x - mat}" y="${y - mat}" width="${w + 2 * mat}" height="${h + 2 * mat + 70}" fill="${p.paper}"/>
+    <clipPath id="bell"><rect x="${x}" y="${y}" width="${w}" height="${h}"/></clipPath>
+    <image x="${x}" y="${y}" width="${w}" height="${h}" preserveAspectRatio="xMidYMid slice" clip-path="url(#bell)" href="${d.dataUri}"/>
+    <text x="${x}" y="${y + h + 62}" font-family="${SERIF}" font-style="italic" font-size="44" fill="${p.muted}">${esc(fit(d.caption, 44, w, 0.37))}</text>
+  </g>`;
+}
+
 /* ----------------------------------------------------------------- entry */
 
 export function renderSvg(data: GlanceData): string {
@@ -465,6 +485,7 @@ export function renderSvg(data: GlanceData): string {
   <rect width="${WIDTH}" height="${HEIGHT}" fill="${p.paper}"/>
   <rect x="${ART.x - 34}" y="${ART.y - 34}" width="${ART.w + 68}" height="${ART.h + 68}" fill="none" stroke="${p.rule}" stroke-width="2"/>
   <g transform="translate(${ART.x} ${ART.y})">${painting(data, p, light, condition, rand)}</g>
+  ${doorbell(data, p)}
   ${label(data, p)}
 </svg>`;
 }

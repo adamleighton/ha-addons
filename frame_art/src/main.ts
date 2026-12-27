@@ -10,7 +10,7 @@ import { readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { initWasm, Resvg } from "@resvg/resvg-wasm";
-import { frameGlance, supervisorApi } from "./frame-feed";
+import { cameraSnapshot, frameGlance, pickCamera, supervisorApi } from "./frame-feed";
 import { DEFAULT_TIME_ZONE, found, toGlanceData } from "./glance";
 import { networkToday } from "./network";
 import { renderSvg, type GlanceData } from "./render";
@@ -42,7 +42,23 @@ async function readHouse(now: number): Promise<{ data: GlanceData; found: unknow
     net = undefined;
   }
   const games = process.env.FRAME_SPORTS === "false" ? [] : await todaysGames(now, tz);
-  return { data: toGlanceData(glance, net, now, tz, games), found: { ...found(glance, now), timeZone: tz, network: Boolean(net), games: games.map((g) => g.title) } };
+  const data = toGlanceData(glance, net, now, tz, games);
+  let camera: string | null = null;
+  try {
+    const ids = (await ha("/api/template", { template: "{{ states.camera | map(attribute='entity_id') | list | tojson }}" })) as unknown;
+    const list = Array.isArray(ids) ? ids.filter((x): x is string => typeof x === "string") : typeof ids === "string" ? (JSON.parse(ids) as string[]) : [];
+    camera = pickCamera(process.env.FRAME_CAMERA ?? "", list);
+  } catch {
+    camera = null;
+  }
+  if (camera) {
+    const dataUri = await cameraSnapshot(token, camera, fetch, process.env.FRAME_HA_API ?? "http://supervisor/core/api");
+    if (dataUri) {
+      const clock = new Intl.DateTimeFormat("en-US", { hour: "numeric", minute: "2-digit", timeZone: tz }).format(new Date(now));
+      data.doorbell = { dataUri, caption: `Front door, ${clock.toLowerCase().replace(" ", "\u2009")}` };
+    }
+  }
+  return { data, found: { ...found(glance, now), timeZone: tz, network: Boolean(net), games: games.map((g) => g.title), camera, doorbell: Boolean(data.doorbell) } };
 }
 
 async function main() {
@@ -63,7 +79,7 @@ async function main() {
     writeFileSync(foundPath + ".tmp", JSON.stringify(f, null, 2));
     renameSync(foundPath + ".tmp", foundPath);
   }
-  console.log(JSON.stringify({ ok: true, bytes: png.length, renderMs: Date.now() - t0 }));
+  console.log(JSON.stringify({ ok: true, bytes: png.length, renderMs: Date.now() - t0, doorbell: Boolean(data.doorbell) }));
 }
 
 main().catch((err) => {

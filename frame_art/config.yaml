@@ -1,5 +1,5 @@
 name: Frame art
-version: "0.1.1"
+version: "0.1.2"
 slug: frame_art
 description: A home-at-a-glance picture for The Frame TV's Art Mode, redrawn every few minutes.
 url: https://github.com/adamleighton/ha-addons/tree/main/frame_art
@@ -24,8 +24,10 @@ options:
   refresh_minutes: 15
   sports: true
   tv_host: ""
+  camera: ""
 schema:
   send_to_tv: bool
   refresh_minutes: int(5,120)
   sports: bool
   tv_host: str?
+  camera: str?

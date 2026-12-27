@@ -62,6 +62,7 @@ def options() -> dict:
         "refresh_minutes": max(5, min(120, int(o.get("refresh_minutes") or 15))),
         "send_to_tv": bool(o.get("send_to_tv", False)),
         "sports": bool(o.get("sports", True)),
+        "camera": str(o.get("camera") or "").strip(),
     }
 
 
@@ -85,7 +86,8 @@ def save_state(**changes) -> dict:
 
 def draw() -> dict:
     """Runs render.mjs once. Returns its JSON answer."""
-    env = dict(os.environ, FRAME_SPORTS="true" if options()["sports"] else "false")
+    o = options()
+    env = dict(os.environ, FRAME_SPORTS="true" if o["sports"] else "false", FRAME_CAMERA=o["camera"])
     try:
         out = subprocess.run(
             ["node", str(APP / "render.mjs"), "--out", str(LATEST), "--found", str(FOUND)],
