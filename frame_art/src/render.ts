@@ -387,7 +387,7 @@ function caps(text: string, x: number, y: number, p: Palette, size = 40, anchor 
   return `<text x="${x}" y="${y}" font-family="${SANS}" font-weight="500" font-size="${size}" letter-spacing="${(size * 0.22).toFixed(1)}" fill="${fill ?? p.muted}" text-anchor="${anchor}">${esc(text.toUpperCase())}</text>`;
 }
 
-function label(data: GlanceData, p: Palette): string {
+function label(data: GlanceData, p: Palette, COL: { x: number; w: number }, captionX: number): string {
   const now = new Date(data.now);
   const tz = data.timeZone;
   const weekday = new Intl.DateTimeFormat("en-US", { weekday: "long", timeZone: tz }).format(now);
@@ -459,7 +459,7 @@ function label(data: GlanceData, p: Palette): string {
   });
 
   // Wall-label caption under the art.
-  out.push(`<text x="${ART.x}" y="${HEIGHT - 62}" font-family="${SERIF}" font-style="italic" font-size="52" fill="${p.muted}">Home, ${esc(clock.toLowerCase().replace(" ", "\u2009"))}</text>`);
+  if (captionX >= 0) out.push(`<text x="${captionX}" y="${HEIGHT - 62}" font-family="${SERIF}" font-style="italic" font-size="52" fill="${p.muted}">Home, ${esc(clock.toLowerCase().replace(" ", "\u2009"))}</text>`);
   return out.join("\n");
 }
 
@@ -468,13 +468,16 @@ export const DOORBELL = { h: 520 };
 
 const DATA_URI = /^data:image\/(jpeg|png);base64,[A-Za-z0-9+/=]+$/;
 
-/** The left side with the TV's chosen artwork, filling the whole space the painting uses (centre kept, edges cropped). */
+/** With the TV's chosen art: the art fills most of the picture, full height; the label narrows to the right. */
+export const BIG_ART = { x: 100, y: 100, w: 2420, h: HEIGHT - 200 };
+const BIG_COL = { x: BIG_ART.x + BIG_ART.w + 110, w: WIDTH - 110 - (BIG_ART.x + BIG_ART.w + 110) };
+
 function leftArt(data: GlanceData, p: Palette): string {
   const uri = data.leftArt ?? "";
   if (!DATA_URI.test(uri)) return "";
-  return `<rect x="${ART.x - 34}" y="${ART.y - 34}" width="${ART.w + 68}" height="${ART.h + 68}" fill="none" stroke="${p.rule}" stroke-width="2"/>
-  <clipPath id="leftart"><rect x="${ART.x}" y="${ART.y}" width="${ART.w}" height="${ART.h}"/></clipPath>
-  <image x="${ART.x}" y="${ART.y}" width="${ART.w}" height="${ART.h}" preserveAspectRatio="xMidYMid slice" clip-path="url(#leftart)" href="${uri}"/>`;
+  const a = BIG_ART;
+  return `<clipPath id="leftart"><rect x="${a.x}" y="${a.y}" width="${a.w}" height="${a.h}"/></clipPath>
+  <image x="${a.x}" y="${a.y}" width="${a.w}" height="${a.h}" preserveAspectRatio="xMidYMid slice" clip-path="url(#leftart)" href="${uri}"/>`;
 }
 
 /* ----------------------------------------------------------------- entry */
@@ -485,10 +488,11 @@ export function renderSvg(data: GlanceData): string {
   const p = palette(light, condition);
   const day = new Intl.DateTimeFormat("en-CA", { timeZone: data.timeZone }).format(new Date(data.now));
   const rand = mulberry32(hash(day)); // the landscape keeps its shape all day
+  const withArt = DATA_URI.test(data.leftArt ?? "");
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${WIDTH}" height="${HEIGHT}" viewBox="0 0 ${WIDTH} ${HEIGHT}">
   <rect width="${WIDTH}" height="${HEIGHT}" fill="${p.paper}"/>
-  ${DATA_URI.test(data.leftArt ?? "") ? leftArt(data, p) : `<rect x="${ART.x - 34}" y="${ART.y - 34}" width="${ART.w + 68}" height="${ART.h + 68}" fill="none" stroke="${p.rule}" stroke-width="2"/>
+  ${withArt ? leftArt(data, p) : `<rect x="${ART.x - 34}" y="${ART.y - 34}" width="${ART.w + 68}" height="${ART.h + 68}" fill="none" stroke="${p.rule}" stroke-width="2"/>
   <g transform="translate(${ART.x} ${ART.y})">${painting(data, p, light, condition, rand)}</g>`}
-  ${label(data, p)}
+  ${withArt ? label(data, p, BIG_COL, -1) : label(data, p, COL, ART.x)}
 </svg>`;
 }

@@ -1228,14 +1228,14 @@ function painting(data, p, light, condition2, rand) {
 function caps(text, x, y, p, size = 40, anchor = "start", fill) {
   return `<text x="${x}" y="${y}" font-family="${SANS}" font-weight="500" font-size="${size}" letter-spacing="${(size * 0.22).toFixed(1)}" fill="${fill ?? p.muted}" text-anchor="${anchor}">${esc(text.toUpperCase())}</text>`;
 }
-function label(data, p) {
+function label(data, p, COL2, captionX) {
   const now = new Date(data.now);
   const tz = data.timeZone;
   const weekday = new Intl.DateTimeFormat("en-US", { weekday: "long", timeZone: tz }).format(now);
   const day = new Intl.DateTimeFormat("en-US", { month: "long", day: "numeric", timeZone: tz }).format(now);
   const clock3 = new Intl.DateTimeFormat("en-US", { hour: "numeric", minute: "2-digit", timeZone: tz }).format(now);
-  const x = COL.x;
-  const right = COL.x + COL.w;
+  const x = COL2.x;
+  const right = COL2.x + COL2.w;
   const out = [];
   const rule = (y2) => `<line x1="${x}" y1="${y2}" x2="${right}" y2="${y2}" stroke="${p.rule}" stroke-width="2"/>`;
   out.push(caps(weekday, x, 260, p, 44));
@@ -1255,9 +1255,9 @@ function label(data, p) {
   const bell = data.doorbell;
   if (bell && DATA_URI.test(bell.dataUri)) {
     const top = y + 60;
-    out.push(`<clipPath id="bell"><rect x="${x}" y="${top}" width="${COL.w}" height="${DOORBELL.h}"/></clipPath>`);
-    out.push(`<image x="${x}" y="${top}" width="${COL.w}" height="${DOORBELL.h}" preserveAspectRatio="xMidYMid slice" clip-path="url(#bell)" href="${bell.dataUri}"/>`);
-    out.push(`<text x="${x}" y="${top + DOORBELL.h + 56}" font-family="${SERIF}" font-style="italic" font-size="44" fill="${p.muted}">${esc(fit(bell.caption, 44, COL.w, 0.37))}</text>`);
+    out.push(`<clipPath id="bell"><rect x="${x}" y="${top}" width="${COL2.w}" height="${DOORBELL.h}"/></clipPath>`);
+    out.push(`<image x="${x}" y="${top}" width="${COL2.w}" height="${DOORBELL.h}" preserveAspectRatio="xMidYMid slice" clip-path="url(#bell)" href="${bell.dataUri}"/>`);
+    out.push(`<text x="${x}" y="${top + DOORBELL.h + 56}" font-family="${SERIF}" font-style="italic" font-size="44" fill="${p.muted}">${esc(fit(bell.caption, 44, COL2.w, 0.37))}</text>`);
     y = top + DOORBELL.h + 90;
   }
   const HOUSE_RULE = 1860;
@@ -1277,9 +1277,9 @@ function label(data, p) {
   const pkValue = pk ? (pk.coming ?? 0) > 0 ? `${pk.coming} coming` : (pk.delivered ?? 0) > 0 ? `${pk.delivered} delivered` : "" : "";
   const tiles = [...data.house.slice(0, pkValue ? 3 : 4), ...pkValue ? [{ label: "Packages", value: pkValue }] : []];
   const need = tiles.map((t) => Math.max(t.value.length * 92 * 0.4, t.label.length * 36 * 0.82) + 70);
-  const scale = Math.min(1, COL.w / Math.max(1, need.reduce((a, b) => a + b, 0)));
+  const scale = Math.min(1, COL2.w / Math.max(1, need.reduce((a, b) => a + b, 0)));
   const valuePx = Math.round(92 * Math.max(0.75, scale));
-  const spare = (COL.w - need.reduce((a, b) => a + b * scale, 0)) / Math.max(1, tiles.length);
+  const spare = (COL2.w - need.reduce((a, b) => a + b * scale, 0)) / Math.max(1, tiles.length);
   let tx = x;
   tiles.forEach((t, i) => {
     const colW = need[i] * scale + Math.max(0, spare);
@@ -1287,17 +1287,19 @@ function label(data, p) {
     out.push(`<text x="${tx - 3}" y="${HOUSE_RULE + 190}" font-family="${SERIF}" font-size="${valuePx}" fill="${t.alert ? p.accent : p.ink}">${esc(fit(t.value, valuePx, colW - 30, 0.4))}</text>`);
     tx += colW;
   });
-  out.push(`<text x="${ART.x}" y="${HEIGHT - 62}" font-family="${SERIF}" font-style="italic" font-size="52" fill="${p.muted}">Home, ${esc(clock3.toLowerCase().replace(" ", "\u2009"))}</text>`);
+  if (captionX >= 0) out.push(`<text x="${captionX}" y="${HEIGHT - 62}" font-family="${SERIF}" font-style="italic" font-size="52" fill="${p.muted}">Home, ${esc(clock3.toLowerCase().replace(" ", "\u2009"))}</text>`);
   return out.join("\n");
 }
 var DOORBELL = { h: 520 };
 var DATA_URI = /^data:image\/(jpeg|png);base64,[A-Za-z0-9+/=]+$/;
+var BIG_ART = { x: 100, y: 100, w: 2420, h: HEIGHT - 200 };
+var BIG_COL = { x: BIG_ART.x + BIG_ART.w + 110, w: WIDTH - 110 - (BIG_ART.x + BIG_ART.w + 110) };
 function leftArt(data, p) {
   const uri = data.leftArt ?? "";
   if (!DATA_URI.test(uri)) return "";
-  return `<rect x="${ART.x - 34}" y="${ART.y - 34}" width="${ART.w + 68}" height="${ART.h + 68}" fill="none" stroke="${p.rule}" stroke-width="2"/>
-  <clipPath id="leftart"><rect x="${ART.x}" y="${ART.y}" width="${ART.w}" height="${ART.h}"/></clipPath>
-  <image x="${ART.x}" y="${ART.y}" width="${ART.w}" height="${ART.h}" preserveAspectRatio="xMidYMid slice" clip-path="url(#leftart)" href="${uri}"/>`;
+  const a = BIG_ART;
+  return `<clipPath id="leftart"><rect x="${a.x}" y="${a.y}" width="${a.w}" height="${a.h}"/></clipPath>
+  <image x="${a.x}" y="${a.y}" width="${a.w}" height="${a.h}" preserveAspectRatio="xMidYMid slice" clip-path="url(#leftart)" href="${uri}"/>`;
 }
 function renderSvg(data) {
   const light = lightOf(data.sun?.elevation);
@@ -1305,11 +1307,12 @@ function renderSvg(data) {
   const p = palette(light, condition2);
   const day = new Intl.DateTimeFormat("en-CA", { timeZone: data.timeZone }).format(new Date(data.now));
   const rand = mulberry32(hash(day));
+  const withArt = DATA_URI.test(data.leftArt ?? "");
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${WIDTH}" height="${HEIGHT}" viewBox="0 0 ${WIDTH} ${HEIGHT}">
   <rect width="${WIDTH}" height="${HEIGHT}" fill="${p.paper}"/>
-  ${DATA_URI.test(data.leftArt ?? "") ? leftArt(data, p) : `<rect x="${ART.x - 34}" y="${ART.y - 34}" width="${ART.w + 68}" height="${ART.h + 68}" fill="none" stroke="${p.rule}" stroke-width="2"/>
+  ${withArt ? leftArt(data, p) : `<rect x="${ART.x - 34}" y="${ART.y - 34}" width="${ART.w + 68}" height="${ART.h + 68}" fill="none" stroke="${p.rule}" stroke-width="2"/>
   <g transform="translate(${ART.x} ${ART.y})">${painting(data, p, light, condition2, rand)}</g>`}
-  ${label(data, p)}
+  ${withArt ? label(data, p, BIG_COL, -1) : label(data, p, COL, ART.x)}
 </svg>`;
 }
 

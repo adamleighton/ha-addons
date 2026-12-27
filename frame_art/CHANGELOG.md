@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.1.9
+- With your chosen art, the art takes about two thirds of the picture, full height; the label column narrows to fit.
+
 ## 0.1.8
 - The chosen art fills the whole left side, top to bottom (its centre kept, the edges cropped).
 
