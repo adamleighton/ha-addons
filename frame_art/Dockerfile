@@ -11,6 +11,10 @@ RUN CRC32C_PURE_PYTHON=1 pip3 install --no-cache-dir --break-system-packages --p
       aiortc==1.18.0 aiohttp pillow \
  || echo "front door live video not available on this system"
 
+# numpy and Pillow: the art's sharpening (Real-ESRGAN, run with numpy) and the doorbell frame.
+RUN pip3 install --no-cache-dir --break-system-packages --prefer-binary numpy pillow \
+ || echo "art sharpening not available on this system"
+
 WORKDIR /app
 COPY app/ /app/
 

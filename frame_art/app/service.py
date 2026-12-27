@@ -362,7 +362,8 @@ def keep_art(content_id: str, host: str = "") -> dict:
         raw = LEFT_ART.with_name("left-art-original.img")
         raw.write_bytes(bytes(data))
         size = smooth_art(raw, LEFT_ART)
-        save_state(kept_art=content_id, kept_art_size=size)
+        save_state(kept_art=content_id, kept_art_size=size, upscaled=None)
+        start_upscale()
         return {"ok": True, "kept": content_id, "bytes": len(data), "size": size}
     except Exception as err:  # noqa: BLE001
         return {"ok": False, "error": f"{type(err).__name__}: {err}"[:300]}
@@ -457,6 +458,51 @@ def smooth_art(src: Path, dest: Path) -> list | None:
         tmp.write_bytes(src.read_bytes())
         tmp.replace(dest)
         return None
+
+
+_upscaling = threading.Lock()
+
+
+def start_upscale() -> None:
+    """Sharpens the kept art with Real-ESRGAN in the background (minutes, once per artwork)."""
+    threading.Thread(target=_upscale, daemon=True).start()
+
+
+def _upscale() -> None:
+    if not _upscaling.acquire(blocking=False):
+        return  # one at a time; the running one re-checks below
+    try:
+        while True:
+            s = load_state()
+            cid = s.get("kept_art")
+            raw = LEFT_ART.with_name("left-art-original.img")
+            if not cid or s.get("upscaled") == cid or not raw.exists():
+                return
+            out = DATA / "left-art-upscaled.jpg"
+            log.info("sharpening the art %s (Real-ESRGAN, a few minutes)", cid)
+            try:
+                r = subprocess.run(
+                    ["nice", "-n", "15", "python3", str(APP / "upscale.py"), str(raw), str(out), "--box", f"{ART_BOX[0]}x{ART_BOX[1]}"],
+                    capture_output=True, text=True, timeout=45 * 60, check=False,
+                )
+                last = (r.stdout.strip().splitlines() or ['{"ok": false, "error": "no answer"}'])[-1]
+                result = json.loads(last)
+            except (subprocess.TimeoutExpired, ValueError) as err:
+                result = {"ok": False, "error": f"{type(err).__name__}: {err}"[:300]}
+            if load_state().get("kept_art") != cid:
+                continue  # he picked another while this ran: start over with the new one
+            if not result.get("ok"):
+                log.warning("sharpening the art failed: %s", result.get("error"))
+                save_state(upscaled=cid, upscale_error=result.get("error"))
+                return
+            out.replace(LEFT_ART)
+            save_state(upscaled=cid, upscale_error=None, upscale_seconds=result.get("seconds"))
+            log.info("art sharpened: %s", json.dumps(result))
+            with lock:
+                if draw().get("ok") and options()["send_to_tv"]:
+                    send()
+    finally:
+        _upscaling.release()
 
 
 def drop_art() -> dict:
@@ -646,6 +692,7 @@ def main() -> None:
         # Art kept by an older version: enlarge it smoothly once.
         raw.write_bytes(LEFT_ART.read_bytes())
         save_state(kept_art_size=smooth_art(raw, LEFT_ART))
+    start_upscale()
     log.info("Frame art page on port %s", PORT)
     ThreadingHTTPServer(("0.0.0.0", PORT), Page).serve_forever()
 

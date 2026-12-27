@@ -40,3 +40,7 @@ Manager → Device Connection Manager → Device List**, and allow Frame art.
 ## If the TV's slideshow is on
 Art Mode's own slideshow would move away from this picture. Turn it off in the
 SmartThings app or on the TV (Art Mode → My Photos → Slideshow).
+
+## Credits
+The art is sharpened with Real-ESRGAN's realesr-general-x4v3 model by Xintao Wang
+(BSD 3-Clause; the licence is in `app/models/LICENSE-Real-ESRGAN.txt`).
