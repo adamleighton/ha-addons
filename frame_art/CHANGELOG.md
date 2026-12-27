@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.1.7
+- The front door photo moves to the right column, under the weather; the left side is only the art. Packages, when there are any, are one of the house tiles.
+
 ## 0.1.6
 - Art on the left follows your pick: every 90 seconds the add-on looks at what the TV shows, and art that isn't one of its own pictures becomes the new left side, with a fresh picture sent right away.
 - The add-on's page lists your Favorites to pick from.

@@ -1225,26 +1225,6 @@ function painting(data, p, light, condition2, rand) {
   out.push(`</g>`);
   return out.join("\n");
 }
-function sparkline(values, x, y, w, h, p, hourNow) {
-  if (values.length < 2) return "";
-  const max = Math.max(...values, 1);
-  const step = w / (values.length - 1);
-  const pts = values.map((v, i2) => [x + i2 * step, y + h - v / max * h]);
-  let line = `M${pts[0][0].toFixed(1)} ${pts[0][1].toFixed(1)}`;
-  for (let i2 = 1; i2 < pts.length; i2++) {
-    const [px, py] = pts[i2 - 1];
-    const [cx, cy] = pts[i2];
-    const mx = (px + cx) / 2;
-    line += ` C${mx.toFixed(1)} ${py.toFixed(1)} ${mx.toFixed(1)} ${cy.toFixed(1)} ${cx.toFixed(1)} ${cy.toFixed(1)}`;
-  }
-  const area = `${line} L${x + w} ${y + h} L${x} ${y + h} Z`;
-  const i = Math.min(values.length - 1, Math.max(0, hourNow));
-  const [dx, dy] = pts[i];
-  return `<path d="${area}" fill="${p.ink}" opacity="0.07"/>
-    <path d="${line}" fill="none" stroke="${p.ink}" stroke-width="3.5" stroke-linejoin="round" opacity="0.75"/>
-    <line x1="${x}" y1="${y + h}" x2="${x + w}" y2="${y + h}" stroke="${p.rule}" stroke-width="2"/>
-    <circle cx="${dx.toFixed(1)}" cy="${dy.toFixed(1)}" r="9" fill="${p.accent}"/>`;
-}
 function caps(text, x, y, p, size = 40, anchor = "start", fill) {
   return `<text x="${x}" y="${y}" font-family="${SANS}" font-weight="500" font-size="${size}" letter-spacing="${(size * 0.22).toFixed(1)}" fill="${fill ?? p.muted}" text-anchor="${anchor}">${esc(text.toUpperCase())}</text>`;
 }
@@ -1254,87 +1234,71 @@ function label(data, p) {
   const weekday = new Intl.DateTimeFormat("en-US", { weekday: "long", timeZone: tz }).format(now);
   const day = new Intl.DateTimeFormat("en-US", { month: "long", day: "numeric", timeZone: tz }).format(now);
   const clock3 = new Intl.DateTimeFormat("en-US", { hour: "numeric", minute: "2-digit", timeZone: tz }).format(now);
-  const hourNow = Number(new Intl.DateTimeFormat("en-US", { hour: "numeric", hourCycle: "h23", timeZone: tz }).format(now));
   const x = COL.x;
   const right = COL.x + COL.w;
   const out = [];
-  const rule = (y) => `<line x1="${x}" y1="${y}" x2="${right}" y2="${y}" stroke="${p.rule}" stroke-width="2"/>`;
-  out.push(caps(weekday, x, 290, p, 44));
-  out.push(`<text x="${x - 6}" y="500" font-family="${SERIF}" font-size="210" fill="${p.ink}">${esc(day)}</text>`);
-  out.push(rule(600));
+  const rule = (y2) => `<line x1="${x}" y1="${y2}" x2="${right}" y2="${y2}" stroke="${p.rule}" stroke-width="2"/>`;
+  out.push(caps(weekday, x, 260, p, 44));
+  out.push(`<text x="${x - 6}" y="450" font-family="${SERIF}" font-size="190" fill="${p.ink}">${esc(day)}</text>`);
+  out.push(rule(530));
   const wx = data.weather;
   if (wx) {
-    out.push(`<text x="${x - 10}" y="905" font-family="${SERIF}" font-size="320" fill="${p.ink}">${Math.round(wx.temperature)}\xB0</text>`);
-    const tx2 = x + 560;
-    out.push(`<text x="${tx2}" y="770" font-family="${SERIF}" font-style="italic" font-size="96" fill="${p.ink}">${esc(fit(wx.summary, 96, right - tx2, 0.37))}</text>`);
+    out.push(`<text x="${x - 10}" y="820" font-family="${SERIF}" font-size="290" fill="${p.ink}">${Math.round(wx.temperature)}\xB0</text>`);
+    const tx2 = x + 540;
+    out.push(`<text x="${tx2}" y="680" font-family="${SERIF}" font-style="italic" font-size="92" fill="${p.ink}">${esc(fit(wx.summary, 92, right - tx2, 0.37))}</text>`);
     const hiLo = [wx.high !== void 0 ? `High ${Math.round(wx.high)}\xB0` : "", wx.low !== void 0 ? `Low ${Math.round(wx.low)}\xB0` : ""].filter(Boolean).join("   ");
-    if (hiLo) out.push(`<text x="${tx2}" y="850" font-family="${SANS}" font-weight="300" font-size="54" fill="${p.ink}">${esc(hiLo)}</text>`);
-    if (wx.outlook) out.push(`<text x="${tx2}" y="920" font-family="${SANS}" font-weight="300" font-size="48" fill="${p.muted}">${esc(fit(wx.outlook, 48, right - tx2, 0.5))}</text>`);
+    if (hiLo) out.push(`<text x="${tx2}" y="758" font-family="${SANS}" font-weight="300" font-size="52" fill="${p.ink}">${esc(hiLo)}</text>`);
+    if (wx.outlook) out.push(`<text x="${tx2}" y="826" font-family="${SANS}" font-weight="300" font-size="46" fill="${p.muted}">${esc(fit(wx.outlook, 46, right - tx2, 0.5))}</text>`);
   }
-  out.push(rule(1e3));
-  const events = data.events.slice(0, 3);
-  if (events.length) out.push(caps("Today", x, 1088, p, 40));
-  events.forEach((e, i) => {
-    const y = 1200 + i * 104;
-    out.push(`<text x="${x}" y="${y}" font-family="${SANS}" font-weight="300" font-size="50" fill="${p.muted}">${esc(e.when)}</text>`);
-    out.push(`<text x="${x + 300}" y="${y}" font-family="${SERIF}" font-size="80" fill="${p.ink}">${esc(fit(e.title, 80, right - x - 300, 0.37))}</text>`);
-  });
-  if (data.events.length > 3) {
-    out.push(`<text x="${x + 300}" y="${1200 + 3 * 104 - 20}" font-family="${SANS}" font-weight="300" font-size="44" fill="${p.muted}">and ${data.events.length - 3} more</text>`);
+  out.push(rule(890));
+  let y = 890;
+  const bell = data.doorbell;
+  if (bell && DATA_URI.test(bell.dataUri)) {
+    const top = y + 60;
+    out.push(`<clipPath id="bell"><rect x="${x}" y="${top}" width="${COL.w}" height="${DOORBELL.h}"/></clipPath>`);
+    out.push(`<image x="${x}" y="${top}" width="${COL.w}" height="${DOORBELL.h}" preserveAspectRatio="xMidYMid slice" clip-path="url(#bell)" href="${bell.dataUri}"/>`);
+    out.push(`<text x="${x}" y="${top + DOORBELL.h + 56}" font-family="${SERIF}" font-style="italic" font-size="44" fill="${p.muted}">${esc(fit(bell.caption, 44, COL.w, 0.37))}</text>`);
+    y = top + DOORBELL.h + 90;
   }
-  out.push(rule(1500));
-  const tiles = data.house.slice(0, 4);
-  const need = tiles.map((t) => Math.max(t.value.length * 96 * 0.4, t.label.length * 38 * 0.82) + 70);
+  const HOUSE_RULE = 1860;
+  const step = 88;
+  const room = Math.max(0, Math.floor((HOUSE_RULE - (y + 170)) / step) + 1);
+  const events = data.events.slice(0, Math.min(4, room));
+  if (events.length) {
+    out.push(caps("Today", x, y + 80, p, 38));
+    events.forEach((e, i) => {
+      const ey = y + 170 + i * step;
+      out.push(`<text x="${x}" y="${ey}" font-family="${SANS}" font-weight="300" font-size="46" fill="${p.muted}">${esc(e.when)}</text>`);
+      out.push(`<text x="${x + 280}" y="${ey}" font-family="${SERIF}" font-size="72" fill="${p.ink}">${esc(fit(e.title, 72, right - x - 280, 0.37))}</text>`);
+    });
+  }
+  out.push(rule(HOUSE_RULE));
+  const pk = data.packages;
+  const pkValue = pk ? (pk.coming ?? 0) > 0 ? `${pk.coming} coming` : (pk.delivered ?? 0) > 0 ? `${pk.delivered} delivered` : "" : "";
+  const tiles = [...data.house.slice(0, pkValue ? 3 : 4), ...pkValue ? [{ label: "Packages", value: pkValue }] : []];
+  const need = tiles.map((t) => Math.max(t.value.length * 92 * 0.4, t.label.length * 36 * 0.82) + 70);
   const scale = Math.min(1, COL.w / Math.max(1, need.reduce((a, b) => a + b, 0)));
-  const valuePx = Math.round(96 * Math.max(0.75, scale));
+  const valuePx = Math.round(92 * Math.max(0.75, scale));
   const spare = (COL.w - need.reduce((a, b) => a + b * scale, 0)) / Math.max(1, tiles.length);
   let tx = x;
   tiles.forEach((t, i) => {
     const colW = need[i] * scale + Math.max(0, spare);
-    out.push(caps(fit(t.label, 38, colW - 20, 0.8), tx, 1586, p, 38, "start", t.alert ? p.accent : void 0));
-    out.push(`<text x="${tx - 3}" y="1700" font-family="${SERIF}" font-size="${valuePx}" fill="${t.alert ? p.accent : p.ink}">${esc(fit(t.value, valuePx, colW - 30, 0.4))}</text>`);
+    out.push(caps(fit(t.label, 36, colW - 20, 0.8), tx, HOUSE_RULE + 84, p, 36, "start", t.alert ? p.accent : void 0));
+    out.push(`<text x="${tx - 3}" y="${HOUSE_RULE + 190}" font-family="${SERIF}" font-size="${valuePx}" fill="${t.alert ? p.accent : p.ink}">${esc(fit(t.value, valuePx, colW - 30, 0.4))}</text>`);
     tx += colW;
   });
-  out.push(rule(1780));
-  const pk = data.packages;
-  if (pk && ((pk.coming ?? 0) > 0 || (pk.delivered ?? 0) > 0)) {
-    out.push(caps("Packages today", x, 1866, p, 38));
-    const parts = [
-      (pk.coming ?? 0) > 0 ? `${pk.coming} on the way` : "",
-      (pk.delivered ?? 0) > 0 ? `${pk.delivered} delivered` : ""
-    ].filter(Boolean);
-    out.push(`<text x="${x - 3}" y="1972" font-family="${SERIF}" font-size="96" fill="${p.ink}">${esc(fit(parts.join(", "), 96, right - x, 0.4))}</text>`);
-  }
-  void hourNow;
-  void sparkline;
   out.push(`<text x="${ART.x}" y="${HEIGHT - 62}" font-family="${SERIF}" font-style="italic" font-size="52" fill="${p.muted}">Home, ${esc(clock3.toLowerCase().replace(" ", "\u2009"))}</text>`);
   return out.join("\n");
 }
-var DOORBELL = { w: 720, h: 540, mat: 22, inset: 70 };
+var DOORBELL = { h: 520 };
 var DATA_URI = /^data:image\/(jpeg|png);base64,[A-Za-z0-9+/=]+$/;
 var LEFT_ART = { h: 1148 };
 function leftArt(data, p) {
   const uri = data.leftArt ?? "";
   if (!DATA_URI.test(uri)) return "";
-  return `<rect x="${ART.x - 34}" y="${ART.y - 34}" width="${ART.w + 68}" height="${LEFT_ART.h + 68}" fill="none" stroke="${p.rule}" stroke-width="2"/>
-  <image x="${ART.x}" y="${ART.y}" width="${ART.w}" height="${LEFT_ART.h}" preserveAspectRatio="xMidYMid meet" href="${uri}"/>`;
-}
-function doorbell(data, p) {
-  const d = data.doorbell;
-  if (!d || !DATA_URI.test(d.dataUri)) return "";
-  const withArt = DATA_URI.test(data.leftArt ?? "");
-  const { mat, inset } = DOORBELL;
-  const w = withArt ? 800 : DOORBELL.w;
-  const h = withArt ? 450 : DOORBELL.h;
-  const x = withArt ? ART.x + mat : ART.x + ART.w - inset - w;
-  const y = withArt ? ART.y + LEFT_ART.h + 34 + 110 : ART.y + ART.h - inset - h - 70;
-  return `<g>
-    <rect x="${x - mat + 8}" y="${y - mat + 12}" width="${w + 2 * mat}" height="${h + 2 * mat + 70}" fill="#000" opacity="0.18"/>
-    <rect x="${x - mat}" y="${y - mat}" width="${w + 2 * mat}" height="${h + 2 * mat + 70}" fill="${p.paper}"/>
-    <clipPath id="bell"><rect x="${x}" y="${y}" width="${w}" height="${h}"/></clipPath>
-    <image x="${x}" y="${y}" width="${w}" height="${h}" preserveAspectRatio="xMidYMid slice" clip-path="url(#bell)" href="${d.dataUri}"/>
-    <text x="${x}" y="${y + h + 62}" font-family="${SERIF}" font-style="italic" font-size="44" fill="${p.muted}">${esc(fit(d.caption, 44, w, 0.37))}</text>
-  </g>`;
+  const top = ART.y + Math.round((ART.h - LEFT_ART.h) / 2);
+  return `<rect x="${ART.x - 34}" y="${top - 34}" width="${ART.w + 68}" height="${LEFT_ART.h + 68}" fill="none" stroke="${p.rule}" stroke-width="2"/>
+  <image x="${ART.x}" y="${top}" width="${ART.w}" height="${LEFT_ART.h}" preserveAspectRatio="xMidYMid meet" href="${uri}"/>`;
 }
 function renderSvg(data) {
   const light = lightOf(data.sun?.elevation);
@@ -1346,7 +1310,6 @@ function renderSvg(data) {
   <rect width="${WIDTH}" height="${HEIGHT}" fill="${p.paper}"/>
   ${DATA_URI.test(data.leftArt ?? "") ? leftArt(data, p) : `<rect x="${ART.x - 34}" y="${ART.y - 34}" width="${ART.w + 68}" height="${ART.h + 68}" fill="none" stroke="${p.rule}" stroke-width="2"/>
   <g transform="translate(${ART.x} ${ART.y})">${painting(data, p, light, condition2, rand)}</g>`}
-  ${doorbell(data, p)}
   ${label(data, p)}
 </svg>`;
 }
