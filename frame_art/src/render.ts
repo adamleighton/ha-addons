@@ -413,7 +413,11 @@ function label(data: GlanceData, p: Palette, COL: { x: number; w: number }, capt
     out.push(`<text x="${tx}" y="680" font-family="${SERIF}" font-style="italic" font-size="92" fill="${p.ink}">${esc(fit(wx.summary, 92, right - tx, 0.37))}</text>`);
     const hiLo = [wx.high !== undefined ? `High ${Math.round(wx.high)}°` : "", wx.low !== undefined ? `Low ${Math.round(wx.low)}°` : ""].filter(Boolean).join("   ");
     if (hiLo) out.push(`<text x="${tx}" y="758" font-family="${SANS}" font-weight="300" font-size="52" fill="${p.ink}">${esc(hiLo)}</text>`);
-    if (wx.outlook) out.push(`<text x="${tx}" y="826" font-family="${SANS}" font-weight="300" font-size="46" fill="${p.muted}">${esc(fit(wx.outlook, 46, right - tx, 0.5))}</text>`);
+    if (wx.outlook) {
+      // Smaller type when the line is long, so "Tomorrow 46°, partly cloudy" fits a narrow column.
+      const px = wx.outlook.length * 46 * 0.48 > right - tx ? Math.max(34, Math.floor((right - tx) / (wx.outlook.length * 0.48))) : 46;
+      out.push(`<text x="${tx}" y="826" font-family="${SANS}" font-weight="300" font-size="${px}" fill="${p.muted}">${esc(fit(wx.outlook, px, right - tx, 0.5))}</text>`);
+    }
   }
   out.push(rule(890));
   let y = 890;

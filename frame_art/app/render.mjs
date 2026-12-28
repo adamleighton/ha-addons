@@ -875,7 +875,9 @@ function clock(iso, tz) {
   return new Intl.DateTimeFormat("en-US", { hour: "numeric", minute: "2-digit", timeZone: tz }).format(new Date(iso)).replace(":00", "");
 }
 function localDay(ms, tz) {
-  return new Intl.DateTimeFormat("en-CA", { timeZone: tz }).format(new Date(ms));
+  const parts = new Intl.DateTimeFormat("en-US", { timeZone: tz, year: "numeric", month: "2-digit", day: "2-digit" }).formatToParts(new Date(ms));
+  const get = (t) => parts.find((p) => p.type === t)?.value ?? "";
+  return `${get("year")}-${get("month")}-${get("day")}`;
 }
 function outlook(g, nowMs, tz) {
   const current = g.weather.find((w) => w.state !== "unavailable");
@@ -1257,7 +1259,10 @@ function label(data, p, COL2, captionX) {
     out.push(`<text x="${tx2}" y="680" font-family="${SERIF}" font-style="italic" font-size="92" fill="${p.ink}">${esc(fit(wx.summary, 92, right - tx2, 0.37))}</text>`);
     const hiLo = [wx.high !== void 0 ? `High ${Math.round(wx.high)}\xB0` : "", wx.low !== void 0 ? `Low ${Math.round(wx.low)}\xB0` : ""].filter(Boolean).join("   ");
     if (hiLo) out.push(`<text x="${tx2}" y="758" font-family="${SANS}" font-weight="300" font-size="52" fill="${p.ink}">${esc(hiLo)}</text>`);
-    if (wx.outlook) out.push(`<text x="${tx2}" y="826" font-family="${SANS}" font-weight="300" font-size="46" fill="${p.muted}">${esc(fit(wx.outlook, 46, right - tx2, 0.5))}</text>`);
+    if (wx.outlook) {
+      const px = wx.outlook.length * 46 * 0.48 > right - tx2 ? Math.max(34, Math.floor((right - tx2) / (wx.outlook.length * 0.48))) : 46;
+      out.push(`<text x="${tx2}" y="826" font-family="${SANS}" font-weight="300" font-size="${px}" fill="${p.muted}">${esc(fit(wx.outlook, px, right - tx2, 0.5))}</text>`);
+    }
   }
   out.push(rule(890));
   let y = 890;

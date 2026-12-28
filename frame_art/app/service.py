@@ -81,7 +81,15 @@ def load_state() -> dict:
         return {}
 
 
+_state_lock = threading.RLock()
+
+
 def save_state(**changes) -> dict:
+    with _state_lock:
+        return _save_state(**changes)
+
+
+def _save_state(**changes) -> dict:
     s = load_state()
     s.update(changes)
     tmp = STATE.with_suffix(".tmp")
@@ -111,6 +119,11 @@ def save_tv(host: str, **changes) -> None:
     if is_primary(host):
         save_state(**changes)
         return
+    with _state_lock:
+        _save_tv(host, **changes)
+
+
+def _save_tv(host: str, **changes) -> None:
     s = load_state()
     tvs = dict(s.get("tvs") or {})
     t = dict(tvs.get(host) or {})
@@ -488,6 +501,12 @@ def favourites(host: str = "") -> dict:
     return {"ok": True, "items": [{"content_id": c, "thumb": (THUMBS / f"{c}.img").exists(), "kept": c == kept} for c in ids if _safe_id(c)]}
 
 
+def is_ours(cid: str, t: dict) -> bool:
+    """Pictures this add-on sent. It only ever uploads to My Photos, whose ids start MY_F, so any
+    MY_F picture counts as ours: the TV's own art (Art Store, Favorites) is never mistaken for it."""
+    return cid.startswith("MY_F") or cid == t.get("sent_id") or cid in t.get("ours", [])
+
+
 def _safe_id(cid: str) -> bool:
     return 0 < len(cid) <= 64 and all(c.isalnum() or c in "-_" for c in cid)
 
@@ -517,7 +536,7 @@ def watch_pick(host: str) -> dict | None:
         return None
     cid = str(cur.get("content_id") or "")
     t = tv_state(host)
-    if not _safe_id(cid) or cid == t.get("kept_art") or cid == t.get("sent_id") or cid in t.get("ours", []):
+    if not _safe_id(cid) or cid == t.get("kept_art") or is_ours(cid, t):
         return None
     with lock:
         kept = keep_art(cid, host)
@@ -634,13 +653,27 @@ def _upscale(host: str) -> None:
         gate.release()
 
 
+def cleanup(host: str) -> dict:
+    """Deletes old dashboard pictures (My Photos, MY_F...) from a TV, keeping the one showing now."""
+    keep = tv_state(host).get("sent_id")
+    items = _guarded(host, lambda a: a.available("MY-C0002"), 60)
+    if not isinstance(items, list):
+        return {"ok": False, "error": str(items)}
+    old = [str(i.get("content_id")) for i in items if isinstance(i, dict) and str(i.get("content_id", "")).startswith("MY_F") and i.get("content_id") != keep]
+    if old:
+        r = _guarded(host, lambda a: a.delete_list(old), 60)
+        if isinstance(r, str):
+            return {"ok": False, "error": r, "tried": old}
+    return {"ok": True, "deleted": old, "kept": keep}
+
+
 def push_once(host: str) -> dict:
     """One dashboard picture to another TV, with the art that TV shows now on the left."""
     cur = _guarded(host, lambda a: a.get_current(), 20)
     if isinstance(cur, dict):
         cid = str(cur.get("content_id") or "")
         t = tv_state(host)
-        if _safe_id(cid) and cid != t.get("kept_art") and cid != t.get("sent_id") and cid not in t.get("ours", []):
+        if _safe_id(cid) and cid != t.get("kept_art") and not is_ours(cid, t):
             kept = keep_art(cid, host)
             log.info("art on %s: %s", host, json.dumps(kept))
     with lock:
@@ -811,8 +844,10 @@ def command(line: str) -> dict:
         return art_info(host)
     if cmd == "keep_art":
         cid = str(msg.get("content_id") or "").strip()
-        if not cid or len(cid) > 64 or not all(c.isalnum() or c in "-_" for c in cid):
+        if not _safe_id(cid):
             return {"ok": False, "error": "content_id needed"}
+        if cid.startswith("MY_F"):
+            return {"ok": False, "error": "that's one of the dashboard pictures"}
         return keep_art(cid, host)
     if cmd == "drop_art":
         return drop_art()
@@ -820,6 +855,13 @@ def command(line: str) -> dict:
         if not host or is_primary(host):
             return {"ok": False, "error": "push_once needs another TV's address"}
         return push_once(host)
+    if cmd == "cleanup":
+        with lock:
+            return cleanup(host or primary_host())
+    if cmd == "state":
+        st = load_state()
+        st.pop("frames_seen", None)
+        return {"ok": True, "state": st}
     if cmd == "countdowns":
         if "items" in msg:
             return save_countdowns(msg.get("items"))

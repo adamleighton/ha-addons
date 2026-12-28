@@ -41,7 +41,10 @@ function clock(iso: string, tz: string): string {
 
 /** The calendar day (YYYY-MM-DD) of a moment in a time zone. */
 export function localDay(ms: number, tz: string): string {
-  return new Intl.DateTimeFormat("en-CA", { timeZone: tz }).format(new Date(ms));
+  // Built from parts: a system without the en-CA locale would otherwise answer "12/27/2026".
+  const parts = new Intl.DateTimeFormat("en-US", { timeZone: tz, year: "numeric", month: "2-digit", day: "2-digit" }).formatToParts(new Date(ms));
+  const get = (t: string) => parts.find((p) => p.type === t)?.value ?? "";
+  return `${get("year")}-${get("month")}-${get("day")}`;
 }
 
 /** Milliseconds since epoch of the most recent local midnight. */

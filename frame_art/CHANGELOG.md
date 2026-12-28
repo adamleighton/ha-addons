@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.15
+- Fix: a TV's own dashboard picture could be taken for the art you picked, so the dashboard showed inside itself. Pictures in My Photos (MY_F...) are never taken as your art now.
+- Fix: countdowns didn't show on Home Assistant's system, which lacks the Canadian English date format the code relied on.
+- The weather line under the temperature shrinks to fit instead of being cut off.
+- "cleanup" command deletes old dashboard pictures from a TV.
+
 ## 0.1.14
 - More than one Frame: "more_tvs" lists other TVs' addresses. Each TV gets its own picture with the art it shows on the left (followed the same way), its own pairing and its own cleanup of the picture sent before.
 - "push_once" command: one picture to another TV.
