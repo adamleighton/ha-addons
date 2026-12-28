@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.1.18
+- "release" also works for the main TV once "send_to_tv" is off. If the TV is asleep, the release waits and runs as soon as it answers.
+
 ## 0.1.17
 - "release" command: takes the dashboard off a TV that's no longer in more_tvs. It shows that TV's art again and deletes the add-on's own pictures from it.
 

@@ -567,6 +567,13 @@ def watcher() -> None:
     while True:
         time.sleep(WATCH_SECONDS)
         try:
+            for h in list(load_state().get("pending_release", [])):
+                if tv_info(h):
+                    with lock:
+                        r = release(h)
+                    log.info("released %s now that it's awake: %s", h, json.dumps(r))
+                    if r.get("ok"):
+                        save_state(pending_release=[x for x in load_state().get("pending_release", []) if x != h])
             if options()["send_to_tv"]:
                 for h in refresh_hosts():
                     catch_up(h)
@@ -705,8 +712,7 @@ def release(host: str) -> dict:
         if isinstance(r, str):
             return {**out, "ok": False, "error": r, "tried": ours}
     out["deleted"] = ours
-    if not is_primary(host):
-        save_tv(host, sent_id=None, send_error=None, released=True)
+    save_tv(host, sent_id=None, send_error=None, released=True)
     cur = _guarded(host, lambda a: a.get_current(), 20)
     out["now_showing"] = cur.get("content_id") if isinstance(cur, dict) else cur
     return out
@@ -901,12 +907,21 @@ def command(line: str) -> dict:
             return {"ok": False, "error": "push_once needs another TV's address"}
         return push_once(host)
     if cmd == "release":
-        if not host or is_primary(host):
-            return {"ok": False, "error": "release needs another TV's address"}
-        if host in refresh_hosts():
-            return {"ok": False, "error": "take that TV out of more_tvs first"}
+        host = host or primary_host()
+        if not host:
+            return {"ok": False, "error": "no TV address"}
+        if options()["send_to_tv"] and host in refresh_hosts():
+            return {"ok": False, "error": "turn off send_to_tv (or take that TV out of more_tvs) first"}
+        if not tv_info(host):
+            # Its network sleeps with the screen off: do it when it wakes.
+            pend = [h for h in load_state().get("pending_release", []) if h != host] + [host]
+            save_state(pending_release=pend)
+            return {"ok": True, "pending": True, "host": host, "note": "TV not answering; will release it when it wakes"}
         with lock:
-            return release(host)
+            r = release(host)
+        if r.get("ok"):
+            save_state(pending_release=[h for h in load_state().get("pending_release", []) if h != host])
+        return r
     if cmd == "cleanup":
         with lock:
             return cleanup(host or primary_host())
