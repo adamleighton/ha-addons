@@ -684,6 +684,34 @@ def cleanup(host: str) -> dict:
     return {"ok": True, "deleted": old, "kept": keep}
 
 
+def release(host: str) -> dict:
+    """Takes the dashboard off a TV: shows the art it had before again, then deletes every picture
+    this add-on put in its My Photos (MY_F...). Nothing else on the TV is touched."""
+    t = tv_state(host)
+    art_id = t.get("kept_art")
+    out: dict = {"ok": True, "host": host}
+    if art_id and not str(art_id).startswith("MY_F"):
+        mode = _guarded(host, lambda a: a.get_artmode(), 20)
+        r = _guarded(host, lambda a: a.select_image(art_id, show=(str(mode) == "on")), 20)
+        out["selected"] = art_id if not isinstance(r, str) else None
+        if isinstance(r, str):
+            out["select_error"] = r
+    items = _guarded(host, lambda a: a.available("MY-C0002"), 60)
+    if not isinstance(items, list):
+        return {**out, "ok": False, "error": str(items)}
+    ours = [str(i.get("content_id")) for i in items if isinstance(i, dict) and str(i.get("content_id", "")).startswith("MY_F")]
+    if ours:
+        r = _guarded(host, lambda a: a.delete_list(ours), 60)
+        if isinstance(r, str):
+            return {**out, "ok": False, "error": r, "tried": ours}
+    out["deleted"] = ours
+    if not is_primary(host):
+        save_tv(host, sent_id=None, send_error=None, released=True)
+    cur = _guarded(host, lambda a: a.get_current(), 20)
+    out["now_showing"] = cur.get("content_id") if isinstance(cur, dict) else cur
+    return out
+
+
 def push_once(host: str) -> dict:
     """One dashboard picture to another TV, with the art that TV shows now on the left."""
     cur = _guarded(host, lambda a: a.get_current(), 20)
@@ -872,6 +900,13 @@ def command(line: str) -> dict:
         if not host or is_primary(host):
             return {"ok": False, "error": "push_once needs another TV's address"}
         return push_once(host)
+    if cmd == "release":
+        if not host or is_primary(host):
+            return {"ok": False, "error": "release needs another TV's address"}
+        if host in refresh_hosts():
+            return {"ok": False, "error": "take that TV out of more_tvs first"}
+        with lock:
+            return release(host)
     if cmd == "cleanup":
         with lock:
             return cleanup(host or primary_host())

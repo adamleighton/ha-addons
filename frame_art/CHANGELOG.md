@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.1.17
+- "release" command: takes the dashboard off a TV that's no longer in more_tvs. It shows that TV's art again and deletes the add-on's own pictures from it.
+
 ## 0.1.16
 - A Frame's network sleeps with its screen, so a picture sent then fails. Every 90 seconds the add-on looks again, and when that TV answers it gets a fresh picture right away, so a TV that just woke up doesn't show an old one for up to 15 minutes.
 
