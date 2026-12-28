@@ -529,6 +529,22 @@ def refresh_hosts() -> list[str]:
     return hosts
 
 
+def catch_up(host: str) -> None:
+    """A Frame's network sleeps with its screen; a picture sent then fails. When it answers again
+    (someone walked in), send a fresh picture right away instead of waiting for the next refresh."""
+    t = tv_state(host)
+    err = t.get("send_error") or {}
+    if not err or err.get("at", 0) <= t.get("sent_at", 0):
+        return
+    if not tv_info(host):
+        return
+    log.info("%s is awake again: sending a fresh picture", host)
+    with lock:
+        grab_doorbell()
+        if draw(host).get("ok"):
+            send(host=host)
+
+
 def watch_pick(host: str) -> dict | None:
     """If a TV shows art that isn't one of our pictures, that's his new pick there: keep it and redraw."""
     cur = _guarded(host, lambda a: a.get_current(), 20)
@@ -553,6 +569,7 @@ def watcher() -> None:
         try:
             if options()["send_to_tv"]:
                 for h in refresh_hosts():
+                    catch_up(h)
                     watch_pick(h)
         except Exception as err:  # noqa: BLE001
             log.warning("watching the TV's art: %s", err)

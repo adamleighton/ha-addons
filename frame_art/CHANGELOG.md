@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.1.16
+- A Frame's network sleeps with its screen, so a picture sent then fails. Every 90 seconds the add-on looks again, and when that TV answers it gets a fresh picture right away, so a TV that just woke up doesn't show an old one for up to 15 minutes.
+
 ## 0.1.15
 - Fix: a TV's own dashboard picture could be taken for the art you picked, so the dashboard showed inside itself. Pictures in My Photos (MY_F...) are never taken as your art now.
 - Fix: countdowns didn't show on Home Assistant's system, which lacks the Canadian English date format the code relied on.
